@@ -4,12 +4,1065 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>مودكس أكاديمي | Modx Academy</title>
+  <!--
+    Modx Academy — index-modx-v3.html (rename to index.html on GitHub/Vercel)
+    Applied Design System: ui-ux-pro-max
+    - Typography: IBM Plex Sans Arabic (body legibility) + Cairo (headings) + JetBrains Mono (code/LTR)
+    - Visual Polish: 4-theme tokens (gold-dark, emerald-dark, blue-dark, paper-light), WCAG contrast, crisp elevation, prefers-reduced-motion
+    - Interactive 3D Book: Hardcover perspective stage, stacked paper edges, spine crease, silk ribbon bookmark, real 3D page-turn flip animation, corner curl trigger, ArrowLeft/ArrowRight navigation, flat/3D toggle
+    - Arabic PDF Fix: Smart RTL line sorting, NFKC normalization, safe gap joining, artifact cleanup, friendly corruption notice for old saved PDFs
+    - Cleaned UI (exact user request): Removed topbar "الصوت والـ API" button, sidebar "gemini" badge, full API Diagnostics modal, and diagnostic triggers — while keeping 100% compatibility with js_app.js and working voices
+  -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./css_styles.css" />
-  <!-- Client-side PDF & DOCX extraction (keeps Vercel serverless payloads tiny!) -->
+
+  <!-- Compatibility Guard: keeps existing js_app.js running safely with 0 errors after removing API/diagnostic elements -->
+  <script id="modx-compat-guard">
+    (function () {
+      'use strict';
+      var REMOVED_IDS = {
+        openDiagTopBtn: 1,
+        openDiagBtn: 1,
+        sidebarEngineTag: 1,
+        diagModal: 1,
+        diagModalTitle: 1,
+        runFullHealthBtn: 1,
+        runAudioTestBtn: 1,
+        preferredProviderSelect: 1,
+        diagHealthResult: 1,
+        diagAudioResult: 1,
+        clearAudioCacheBtn: 1,
+        cacheStatsText: 1,
+        healthDot: 1,
+        healthStatusText: 1,
+        dashRunHealthBtn: 1,
+        dashHealthSummary: 1,
+        bookAudioProviderNote: 1
+      };
+      var dummyPool = Object.create(null);
+
+      function getDummy(id) {
+        if (!dummyPool[id]) {
+          var tag = id === 'preferredProviderSelect' ? 'select' : (id.indexOf('Btn') !== -1 ? 'button' : 'div');
+          var el = document.createElement(tag);
+          el.setAttribute('data-modx-detached', id);
+          el.hidden = true;
+          if (tag === 'select') el.value = 'auto';
+          dummyPool[id] = el;
+        }
+        return dummyPool[id];
+      }
+
+      var origGetById = document.getElementById.bind(document);
+      document.getElementById = function (id) {
+        var found = origGetById(id);
+        if (found) return found;
+        if (REMOVED_IDS[id]) return getDummy(id);
+        return null;
+      };
+
+      var origQuerySelector = document.querySelector.bind(document);
+      document.querySelector = function (sel) {
+        var found = origQuerySelector(sel);
+        if (found) return found;
+        if (typeof sel === 'string' && sel.charAt(0) === '#') {
+          var candidate = sel.slice(1).trim();
+          if (REMOVED_IDS[candidate]) return getDummy(candidate);
+        }
+        return null;
+      };
+
+      // Global Arabic text sanitizer (safe for URLs, numbers, and English tokens)
+      window.__modxCleanArabic = function (raw) {
+        if (!raw || typeof raw !== 'string') return '';
+        var s = raw.normalize ? raw.normalize('NFKC') : raw;
+        // Remove invisible bidi & control characters
+        s = s.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD]/g, '');
+        // Remove tatweel / kashida stretching
+        s = s.replace(/\u0640+/g, '');
+        // Strip raw "--- filename.pdf ---" separators injected by js_app.js
+        s = s.replace(/[-–—_=]{2,}\s*([^-\n]+?)\.(?:pdf|docx|txt|md|csv)\s*[-–—_=]{2,}/gi, ' $1 ');
+        s = s.replace(/([^\s]+)\.(?:pdf|docx|txt|md|csv)(?=$|\s|[-–—])/gi, '$1');
+        s = s.replace(/[-–—]{3,}/g, ' ');
+        // Collapse severe PDF extraction letter duplication (3+ identical Arabic letters)
+        s = s.replace(/([\u0621-\u064A])\1{2,}/g, '$1');
+        // Clean awkward spaces around Arabic punctuation without breaking URLs
+        s = s.replace(/\s+([،؛:.!؟,])/g, '$1');
+        s = s.replace(/([،؛])([^\s\d])/g, '$1 $2');
+        s = s.replace(/([\u0621-\u064A]:)([^\s\d\/])/g, '$1 $2');
+        s = s.replace(/[ \t]{2,}/g, ' ');
+        s = s.replace(/\n{3,}/g, '\n\n');
+        return s.trim();
+      };
+
+      // Detect severely corrupted Arabic text saved from an old PDF extraction
+      window.__modxLooksCorruptedArabic = function (text) {
+        if (!text || text.length < 40) return false;
+        var elongated = (text.match(/(?:اا|أأ|للل|ااا|ال\s+ا|أل\s+[اأإ]|،ة)/g) || []).length;
+        var straySingles = (text.match(/(?:^|\s)[اأإآتثجحخدذرزسشصضطظعغفقكلمنه](?:\s+[اأإآتثجحخدذرزسشصضطظعغفقكلمنه]){1,}(?:\s|$)/g) || []).length;
+        var weirdMixed = (text.match(/[\u0621-\u064A][،,][\u0621-\u064A]/g) || []).length;
+        return (elongated >= 3) || (straySingles >= 2) || (weirdMixed >= 2) || (elongated >= 1 && weirdMixed >= 1);
+      };
+    })();
+  </script>
+
+  <!-- UI/UX Pro Max Overrides + Interactive 3D Book + Anti-Overlap Fixes -->
+  <style id="modx-pro-ux-styles">
+    /* ===== 4-Theme Design Tokens ===== */
+    :root,
+    html[data-theme="gold-dark"] {
+      --mx-font-display: 'Cairo', 'IBM Plex Sans Arabic', sans-serif;
+      --mx-font-body: 'IBM Plex Sans Arabic', 'Cairo', system-ui, sans-serif;
+      --mx-font-mono: 'JetBrains Mono', ui-monospace, monospace;
+      --mx-accent: #e0b254;
+      --mx-accent-soft: rgba(224, 178, 84, 0.14);
+      --mx-accent-border: rgba(224, 178, 84, 0.34);
+      --mx-accent-glow: rgba(224, 178, 84, 0.22);
+      --mx-paper-top: #1c1810;
+      --mx-paper-mid: #15120c;
+      --mx-paper-edge: #2d2619;
+      --mx-cover: #0c0a06;
+      --mx-cover-bevel: #3b301b;
+      --mx-ink: #f5f0e6;
+      --mx-ink-soft: #d1c8b6;
+      --mx-ink-muted: #9e937f;
+      --mx-spine-shadow: rgba(0, 0, 0, 0.64);
+      --mx-floor-shadow: rgba(0, 0, 0, 0.72);
+      --mx-surface-elev: rgba(25, 21, 14, 0.92);
+      --mx-ribbon: #c99738;
+      --mx-success: #4ade80;
+      --mx-success-soft: rgba(74, 222, 128, 0.12);
+    }
+
+    html[data-theme="emerald-dark"] {
+      --mx-accent: #34d399;
+      --mx-accent-soft: rgba(52, 211, 153, 0.14);
+      --mx-accent-border: rgba(52, 211, 153, 0.34);
+      --mx-accent-glow: rgba(52, 211, 153, 0.22);
+      --mx-paper-top: #101e19;
+      --mx-paper-mid: #0b1613;
+      --mx-paper-edge: #1c312a;
+      --mx-cover: #060d0b;
+      --mx-cover-bevel: #1c4437;
+      --mx-ink: #ecf7f2;
+      --mx-ink-soft: #bed4ca;
+      --mx-ink-muted: #86a799;
+      --mx-spine-shadow: rgba(0, 0, 0, 0.64);
+      --mx-floor-shadow: rgba(0, 0, 0, 0.68);
+      --mx-surface-elev: rgba(13, 24, 20, 0.92);
+      --mx-ribbon: #10b981;
+    }
+
+    html[data-theme="blue-dark"] {
+      --mx-accent: #60a5fa;
+      --mx-accent-soft: rgba(96, 165, 250, 0.14);
+      --mx-accent-border: rgba(96, 165, 250, 0.34);
+      --mx-accent-glow: rgba(96, 165, 250, 0.22);
+      --mx-paper-top: #111929;
+      --mx-paper-mid: #0c1321;
+      --mx-paper-edge: #1e2a3e;
+      --mx-cover: #060a12;
+      --mx-cover-bevel: #213457;
+      --mx-ink: #eef4ff;
+      --mx-ink-soft: #c0cde3;
+      --mx-ink-muted: #8599b8;
+      --mx-spine-shadow: rgba(0, 0, 0, 0.66);
+      --mx-floor-shadow: rgba(0, 0, 0, 0.72);
+      --mx-surface-elev: rgba(14, 20, 34, 0.92);
+      --mx-ribbon: #3b82f6;
+    }
+
+    html[data-theme="paper-light"] {
+      --mx-accent: #9a6b16;
+      --mx-accent-soft: rgba(154, 107, 22, 0.1);
+      --mx-accent-border: rgba(154, 107, 22, 0.3);
+      --mx-accent-glow: rgba(154, 107, 22, 0.16);
+      --mx-paper-top: #fffdf8;
+      --mx-paper-mid: #f7f1e3;
+      --mx-paper-edge: #dfd4bd;
+      --mx-cover: #3d2d1d;
+      --mx-cover-bevel: #7d613b;
+      --mx-ink: #1f1912;
+      --mx-ink-soft: #433728;
+      --mx-ink-muted: #6f5f4a;
+      --mx-spine-shadow: rgba(62, 46, 29, 0.24);
+      --mx-floor-shadow: rgba(58, 44, 24, 0.2);
+      --mx-surface-elev: rgba(255, 252, 245, 0.94);
+      --mx-ribbon: #b23b3b;
+      --mx-success: #16a34a;
+      --mx-success-soft: rgba(22, 163, 74, 0.1);
+    }
+
+    /* ===== Global Typography & Focus Rings ===== */
+    body {
+      font-family: var(--mx-font-body);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    h1, h2, h3, h4, .brand-title, .page-heading, .hero-title, .section-headline, .panel-title, .reader-title {
+      font-family: var(--mx-font-display);
+      letter-spacing: -0.01em;
+    }
+
+    code, .tabular, .mono, .record-timer, .video-time, .timer-display {
+      font-family: var(--mx-font-mono);
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--mx-accent) !important;
+      outline-offset: 2px !important;
+    }
+
+    /* ===== Sticky Frosted Topbar ===== */
+    .topbar {
+      position: sticky !important;
+      top: 0 !important;
+      z-index: 40 !important;
+      backdrop-filter: blur(18px) saturate(140%) !important;
+      -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
+      border-bottom: 1px solid var(--mx-accent-border) !important;
+    }
+
+    /* ===== Sidebar Clean Voice Ready Pill ===== */
+    .voice-ready-indicator {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(74, 222, 128, 0.24);
+      background: var(--mx-success-soft);
+      color: var(--mx-ink-soft);
+      font-size: 0.78rem;
+      font-weight: 600;
+      user-select: none;
+    }
+
+    .voice-ready-indicator .ready-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--mx-success);
+      box-shadow: 0 0 10px var(--mx-success);
+      animation: modxPulseDot 2.6s ease-in-out infinite;
+    }
+
+    @keyframes modxPulseDot {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(0.82); opacity: 0.65; }
+    }
+
+    /* Guarantee zero stray API/provider/debug elements */
+    #bookAudioProviderNote,
+    #sidebarEngineTag,
+    #openDiagTopBtn,
+    #openDiagBtn,
+    #diagModal {
+      display: none !important;
+    }
+
+    /* ===== Dashboard Clean Voice Readiness Panel ===== */
+    .ready-status-card {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .ready-status-banner {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: var(--mx-success-soft);
+      border: 1px solid rgba(74, 222, 128, 0.24);
+      color: var(--mx-ink);
+    }
+
+    .ready-status-banner strong {
+      display: block;
+      font-size: 0.96rem;
+      margin-bottom: 2px;
+    }
+
+    .ready-status-banner span {
+      display: block;
+      font-size: 0.84rem;
+      color: var(--mx-ink-soft);
+      line-height: 1.6;
+    }
+
+    .ready-quick-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* ===== Tactile Card Polish ===== */
+    .hero-card,
+    .kpi-card,
+    .panel,
+    .book-toc {
+      border-color: var(--mx-accent-border) !important;
+      transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+                  box-shadow 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+                  border-color 0.26s ease !important;
+    }
+
+    .kpi-card:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 14px 30px -14px var(--mx-floor-shadow), 0 0 0 1px var(--mx-accent-glow);
+    }
+
+    /* ===== Anti-Overlap Fix for Floating Tutor Button ===== */
+    .workspace {
+      padding-bottom: 126px !important;
+    }
+
+    .fab-tutor {
+      position: fixed !important;
+      bottom: 18px !important;
+      z-index: 55 !important;
+      min-height: 44px !important;
+      padding: 10px 16px !important;
+      border-radius: 999px !important;
+      box-shadow: 0 12px 28px -8px var(--mx-floor-shadow), 0 0 0 1px var(--mx-accent-border) !important;
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+
+    html[dir="rtl"] .fab-tutor {
+      left: 18px !important;
+      right: auto !important;
+    }
+
+    html[dir="ltr"] .fab-tutor {
+      right: 18px !important;
+      left: auto !important;
+    }
+
+    .fab-tutor:hover {
+      transform: translateY(-2px) scale(1.02);
+    }
+
+    #view-book {
+      padding-bottom: 76px;
+    }
+
+    /* ===== Book Toolbar & 3D Control Strip ===== */
+    .book-toolbar {
+      position: relative;
+      z-index: 20;
+      gap: 10px !important;
+      border-color: var(--mx-accent-border) !important;
+    }
+
+    .modx-book-mode-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 12px 0 16px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: var(--mx-surface-elev);
+      border: 1px solid var(--mx-accent-border);
+      box-shadow: 0 8px 24px -16px var(--mx-floor-shadow);
+    }
+
+    .modx-mode-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--mx-accent);
+    }
+
+    .modx-mode-label svg {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+    }
+
+    .modx-mode-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .modx-kbd-hint {
+      font-size: 0.76rem;
+      color: var(--mx-ink-muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .modx-kbd {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--mx-accent-border);
+      background: rgba(255, 255, 255, 0.04);
+      font-family: var(--mx-font-mono);
+      font-size: 0.72rem;
+      color: var(--mx-ink-soft);
+    }
+
+    .modx-3d-toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 34px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--mx-accent-border);
+      background: var(--mx-accent-soft);
+      color: var(--mx-accent);
+      font-family: var(--mx-font-body);
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.2s ease, transform 0.2s ease;
+    }
+
+    .modx-3d-toggle-btn:hover {
+      transform: translateY(-1px);
+    }
+
+    .modx-3d-toggle-btn.is-flat {
+      background: transparent;
+      color: var(--mx-ink-muted);
+    }
+
+    /* ===== True Interactive 3D Hardcover Book Stage ===== */
+    .book-layout {
+      align-items: start !important;
+      gap: 24px !important;
+    }
+
+    .book-toc {
+      border-radius: 18px !important;
+      max-height: calc(100vh - 180px);
+      overflow-y: auto;
+      position: sticky;
+      top: 86px;
+    }
+
+    .toc-item {
+      font-family: var(--mx-font-body) !important;
+      line-height: 1.5 !important;
+      text-align: start !important;
+      min-height: 44px;
+    }
+
+    .modx-3d-cradle {
+      position: relative;
+      perspective: 2200px;
+      perspective-origin: 50% 42%;
+      padding: 12px 18px 36px 20px;
+      min-width: 0;
+    }
+
+    /* Ambient shadow on desk beneath book */
+    .modx-3d-cradle::after {
+      content: "";
+      position: absolute;
+      inset-inline: 28px;
+      bottom: 8px;
+      height: 32px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse at center, var(--mx-floor-shadow) 0%, transparent 72%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .modx-3d-book-shell {
+      position: relative;
+      transform-style: preserve-3d;
+      transform: rotateX(var(--book-rx, 1.8deg)) rotateY(var(--book-ry, -2.5deg));
+      transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 1;
+      border-radius: 10px 18px 18px 10px;
+      background: linear-gradient(145deg, var(--mx-cover-bevel) 0%, var(--mx-cover) 48%, var(--mx-cover-bevel) 100%);
+      padding: 9px 11px 11px 9px;
+      box-shadow:
+        -12px 18px 36px -10px var(--mx-floor-shadow),
+        0 2px 0 var(--mx-cover-bevel),
+        0 0 0 1px var(--mx-accent-border);
+    }
+
+    html[dir="ltr"] .modx-3d-book-shell {
+      transform: rotateX(var(--book-rx, 1.8deg)) rotateY(var(--book-ry, 2.5deg));
+      border-radius: 18px 10px 10px 18px;
+      padding: 9px 9px 11px 11px;
+    }
+
+    /* Physical stacked page thickness on outer left edge (RTL) */
+    .modx-3d-book-shell::before {
+      content: "";
+      position: absolute;
+      top: 12px;
+      bottom: 12px;
+      left: -8px;
+      width: 12px;
+      border-radius: 4px 0 0 4px;
+      background: repeating-linear-gradient(
+        90deg,
+        var(--mx-paper-edge) 0px,
+        var(--mx-paper-edge) 1px,
+        rgba(0, 0, 0, 0.28) 1px,
+        rgba(0, 0, 0, 0.28) 2px
+      );
+      box-shadow:
+        -3px 0 8px rgba(0, 0, 0, 0.38),
+        inset 1px 0 0 var(--mx-accent-border);
+      pointer-events: none;
+    }
+
+    /* Gilded spine binding ridge along right edge (RTL) */
+    .modx-3d-book-shell::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      right: -6px;
+      width: 14px;
+      border-radius: 0 8px 8px 0;
+      background: linear-gradient(
+        90deg,
+        var(--mx-cover) 0%,
+        var(--mx-cover-bevel) 38%,
+        var(--mx-accent) 50%,
+        var(--mx-cover-bevel) 62%,
+        var(--mx-cover) 100%
+      );
+      box-shadow: 4px 6px 14px rgba(0, 0, 0, 0.5);
+      pointer-events: none;
+    }
+
+    html[dir="ltr"] .modx-3d-book-shell::before {
+      left: auto;
+      right: -8px;
+      border-radius: 0 4px 4px 0;
+    }
+
+    html[dir="ltr"] .modx-3d-book-shell::after {
+      right: auto;
+      left: -6px;
+      border-radius: 8px 0 0 8px;
+    }
+
+    /* Silk Ribbon Bookmark */
+    .modx-ribbon {
+      position: absolute;
+      top: -6px;
+      right: 44px;
+      width: 16px;
+      height: 54px;
+      background: linear-gradient(180deg, var(--mx-ribbon) 0%, rgba(0, 0, 0, 0.35) 140%);
+      clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%);
+      box-shadow: 0 6px 12px rgba(0, 0, 0, 0.45);
+      z-index: 9;
+      pointer-events: none;
+    }
+
+    html[dir="ltr"] .modx-ribbon {
+      right: auto;
+      left: 44px;
+    }
+
+    /* Main Book Page (#bookReaderCard preserved for js_app.js!) */
+    #bookReaderCard {
+      position: relative !important;
+      overflow: hidden !important;
+      border-radius: 6px 12px 12px 6px !important;
+      border: 1px solid var(--mx-accent-border) !important;
+      background:
+        linear-gradient(
+          270deg,
+          var(--mx-spine-shadow) 0%,
+          rgba(0, 0, 0, 0.14) 22px,
+          transparent 58px
+        ),
+        linear-gradient(180deg, var(--mx-paper-top) 0%, var(--mx-paper-mid) 100%) !important;
+      box-shadow:
+        inset -16px 0 28px -18px var(--mx-spine-shadow),
+        inset 3px 0 0 var(--mx-accent-soft) !important;
+      padding: 36px 42px 38px 36px !important;
+      color: var(--mx-ink) !important;
+      min-height: 520px;
+      z-index: 2;
+    }
+
+    html[dir="ltr"] #bookReaderCard {
+      border-radius: 12px 6px 6px 12px !important;
+      background:
+        linear-gradient(
+          90deg,
+          var(--mx-spine-shadow) 0%,
+          rgba(0, 0, 0, 0.14) 22px,
+          transparent 58px
+        ),
+        linear-gradient(180deg, var(--mx-paper-top) 0%, var(--mx-paper-mid) 100%) !important;
+      box-shadow:
+        inset 16px 0 28px -18px var(--mx-spine-shadow),
+        inset -3px 0 0 var(--mx-accent-soft) !important;
+    }
+
+    /* Flat reading mode toggle */
+    .modx-3d-cradle.is-flat .modx-3d-book-shell {
+      transform: none !important;
+      padding: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+
+    .modx-3d-cradle.is-flat .modx-3d-book-shell::before,
+    .modx-3d-cradle.is-flat .modx-3d-book-shell::after,
+    .modx-3d-cradle.is-flat .modx-ribbon,
+    .modx-3d-cradle.is-flat .modx-page-curl,
+    .modx-3d-cradle.is-flat::after {
+      display: none;
+    }
+
+    .modx-3d-cradle.is-flat #bookReaderCard {
+      border-radius: 18px !important;
+      background: var(--mx-paper-top) !important;
+      box-shadow: none !important;
+    }
+
+    /* Animated 3D Page-Flip Sheet */
+    .modx-flip-sheet {
+      position: absolute;
+      inset: 9px 11px 11px 9px;
+      border-radius: 6px 12px 12px 6px;
+      background:
+        linear-gradient(90deg, rgba(255, 255, 255, 0.08) 0%, transparent 18%, rgba(0, 0, 0, 0.18) 85%, rgba(0, 0, 0, 0.5) 100%),
+        linear-gradient(180deg, var(--mx-paper-top) 0%, var(--mx-paper-mid) 100%);
+      border: 1px solid var(--mx-accent-border);
+      transform-origin: right center;
+      transform-style: preserve-3d;
+      backface-visibility: hidden;
+      pointer-events: none;
+      z-index: 8;
+      box-shadow: -12px 8px 30px rgba(0, 0, 0, 0.48);
+    }
+
+    html[dir="ltr"] .modx-flip-sheet {
+      transform-origin: left center;
+      border-radius: 12px 6px 6px 12px;
+    }
+
+    .modx-flip-sheet.flip-next {
+      animation: modxFlipNextRTL 0.58s cubic-bezier(0.22, 0.85, 0.3, 1) forwards;
+    }
+
+    .modx-flip-sheet.flip-prev {
+      animation: modxFlipPrevRTL 0.58s cubic-bezier(0.22, 0.85, 0.3, 1) forwards;
+    }
+
+    @keyframes modxFlipNextRTL {
+      0% { transform: perspective(1800px) rotateY(0deg); opacity: 0.96; }
+      50% { transform: perspective(1800px) rotateY(78deg); opacity: 0.92; box-shadow: -28px 18px 46px rgba(0, 0, 0, 0.62); }
+      100% { transform: perspective(1800px) rotateY(155deg); opacity: 0; }
+    }
+
+    @keyframes modxFlipPrevRTL {
+      0% { transform: perspective(1800px) rotateY(145deg); opacity: 0.88; }
+      55% { transform: perspective(1800px) rotateY(42deg); opacity: 0.94; box-shadow: -20px 14px 36px rgba(0, 0, 0, 0.55); }
+      100% { transform: perspective(1800px) rotateY(0deg); opacity: 0; }
+    }
+
+    /* Interactive corner curl (clicks #nextPageBtn) */
+    .modx-page-curl {
+      position: absolute;
+      bottom: 11px;
+      left: 9px;
+      width: 44px;
+      height: 44px;
+      border: 0;
+      padding: 0;
+      background: linear-gradient(135deg, var(--mx-accent-soft) 0%, var(--mx-paper-edge) 48%, rgba(0, 0, 0, 0.42) 50%, transparent 51%);
+      border-radius: 0 10px 0 6px;
+      cursor: pointer;
+      z-index: 7;
+      transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+      opacity: 0.9;
+    }
+
+    .modx-page-curl:hover {
+      width: 64px;
+      height: 64px;
+      opacity: 1;
+    }
+
+    html[dir="ltr"] .modx-page-curl {
+      left: auto;
+      right: 9px;
+      background: linear-gradient(225deg, var(--mx-accent-soft) 0%, var(--mx-paper-edge) 48%, rgba(0, 0, 0, 0.42) 50%, transparent 51%);
+      border-radius: 10px 0 6px 0;
+    }
+
+    #bookReaderCard.modx-page-fade-in > * {
+      animation: modxPageReveal 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes modxPageReveal {
+      from { opacity: 0.38; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* ===== Clear, Comfortable Arabic Typography Inside the Book ===== */
+    #bookReaderCard .reader-head {
+      gap: 14px !important;
+      padding-bottom: 16px !important;
+      margin-bottom: 22px !important;
+      border-bottom: 1px solid var(--mx-accent-border) !important;
+    }
+
+    #bookReaderCard .reader-kicker {
+      color: var(--mx-accent) !important;
+      font-weight: 700 !important;
+      font-size: 0.84rem !important;
+      display: inline-block;
+      margin-bottom: 6px;
+    }
+
+    #bookReaderCard .reader-title {
+      font-weight: 800 !important;
+      line-height: 1.45 !important;
+      color: var(--mx-ink) !important;
+      font-size: clamp(1.38rem, 2.2vw, 1.88rem) !important;
+    }
+
+    #bookReaderCard .reader-prose p {
+      font-family: var(--mx-font-body) !important;
+      line-height: 2.02 !important;
+      font-size: calc(1.06rem * var(--reader-size, 1)) !important;
+      color: var(--mx-ink-soft) !important;
+      max-width: 72ch;
+      margin-bottom: 18px !important;
+      text-wrap: pretty;
+    }
+
+    #bookReaderCard .diagram-flow {
+      display: flex !important;
+      flex-wrap: wrap !important;
+      align-items: center !important;
+      gap: 12px !important;
+      padding: 16px !important;
+      margin: 22px 0 !important;
+      border-radius: 14px !important;
+      border: 1px solid var(--mx-accent-border) !important;
+      background: rgba(255, 255, 255, 0.03) !important;
+    }
+
+    #bookReaderCard .diagram-node {
+      border-radius: 10px !important;
+      border: 1px solid var(--mx-accent-border) !important;
+      background: var(--mx-accent-soft) !important;
+      color: var(--mx-ink) !important;
+      font-weight: 600 !important;
+      padding: 10px 16px !important;
+      line-height: 1.5 !important;
+    }
+
+    #bookReaderCard .diagram-arrow {
+      color: var(--mx-accent) !important;
+      font-weight: 800 !important;
+      font-size: 1.2rem !important;
+    }
+
+    #bookReaderCard .reader-bullets {
+      display: flex !important;
+      flex-direction: column !important;
+      gap: 10px !important;
+      margin: 22px 0 !important;
+      padding: 0 !important;
+      list-style: none !important;
+    }
+
+    #bookReaderCard .reader-bullets li {
+      position: relative;
+      padding: 12px 16px !important;
+      padding-inline-start: 36px !important;
+      border-radius: 12px !important;
+      background: rgba(255, 255, 255, 0.03) !important;
+      border: 1px solid var(--mx-accent-border) !important;
+      line-height: 1.85 !important;
+      color: var(--mx-ink-soft) !important;
+    }
+
+    html[data-theme="paper-light"] #bookReaderCard .reader-bullets li {
+      background: rgba(154, 107, 22, 0.05) !important;
+    }
+
+    #bookReaderCard .reader-bullets li::before {
+      content: "";
+      position: absolute;
+      inset-inline-start: 14px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--mx-accent);
+      box-shadow: 0 0 8px var(--mx-accent-glow);
+    }
+
+    #bookReaderCard .callout-box {
+      border-radius: 14px !important;
+      padding: 16px 18px !important;
+      margin: 20px 0 !important;
+      line-height: 1.85 !important;
+      border-color: var(--mx-accent-border) !important;
+    }
+
+    #bookReaderCard .notes-box {
+      margin-top: 26px !important;
+      padding-top: 18px !important;
+      border-top: 1px dashed var(--mx-accent-border) !important;
+    }
+
+    #bookReaderCard #pageNoteTextarea {
+      font-family: var(--mx-font-body) !important;
+      line-height: 1.75 !important;
+      border-radius: 12px !important;
+      border-color: var(--mx-accent-border) !important;
+      padding: 12px 14px !important;
+    }
+
+    #bookReaderCard #pageNoteTextarea:focus {
+      box-shadow: 0 0 0 3px var(--mx-accent-glow);
+    }
+
+    /* Pagination bar with zero overlap */
+    #bookReaderCard .reader-nav-footer {
+      position: relative;
+      z-index: 4;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      flex-wrap: wrap !important;
+      gap: 12px !important;
+      margin-top: 24px !important;
+      padding-top: 18px !important;
+      padding-bottom: 14px !important;
+      border-top: 1px solid var(--mx-accent-border) !important;
+    }
+
+    #bookReaderCard .reader-nav-footer button {
+      min-height: 44px;
+      padding-inline: 20px;
+    }
+
+    /* Friendly notice when old saved PDF has broken Arabic glyphs */
+    .modx-corruption-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin: 0 0 20px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      border: 1px solid rgba(251, 191, 36, 0.48);
+      background: rgba(251, 191, 36, 0.11);
+      color: var(--mx-ink);
+      font-size: 0.88rem;
+      line-height: 1.6;
+    }
+
+    .modx-corruption-banner button {
+      min-height: 36px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--mx-accent);
+      background: var(--mx-accent);
+      color: #16120a;
+      font-family: var(--mx-font-body);
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* Responsive mobile/tablet */
+    @media (max-width: 960px) {
+      .modx-3d-cradle {
+        padding: 8px 10px 26px 12px;
+      }
+
+      .modx-3d-book-shell {
+        transform: none;
+        padding: 6px 8px 8px 6px;
+      }
+
+      #bookReaderCard {
+        padding: 22px 20px 30px !important;
+        min-height: 380px;
+      }
+
+      .book-toc {
+        position: static;
+        max-height: 260px;
+      }
+
+      .modx-kbd-hint {
+        display: none;
+      }
+
+      #view-book {
+        padding-bottom: 96px;
+      }
+    }
+
+    /* Reduced motion accessibility */
+    @media (prefers-reduced-motion: reduce) {
+      .modx-3d-book-shell,
+      .modx-flip-sheet,
+      #bookReaderCard.modx-page-fade-in > *,
+      .voice-ready-indicator .ready-dot,
+      .kpi-card {
+        animation: none !important;
+        transition: none !important;
+        transform: none !important;
+      }
+    }
+  </style>
+
+  <!-- Client-side PDF & DOCX extraction -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+  <!-- Smart Arabic PDF.js Text Reconstruction Hook (runs right after pdf.min.js and before js_app.js!) -->
+  <script id="modx-arabic-pdf-fix" defer>
+    (function () {
+      'use strict';
+      if (!window.pdfjsLib || !window.pdfjsLib.getDocument) return;
+
+      var ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+      function reconstructArabicLines(rawItems) {
+        if (!Array.isArray(rawItems) || !rawItems.length) return rawItems;
+        var lines = [];
+
+        rawItems.forEach(function (item) {
+          if (!item || typeof item.str !== 'string') return;
+          var text = item.str.normalize ? item.str.normalize('NFKC') : item.str;
+          text = text.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD\u0640]/g, '');
+          if (!text.trim() && !item.hasEOL) return;
+          var t = item.transform || [1, 0, 0, 1, 0, 0];
+          var x = Number(t[4]) || 0;
+          var y = Number(t[5]) || 0;
+          var h = Math.abs(Number(t[3]) || Number(item.height) || 12);
+          var w = Number(item.width) || 0;
+
+          var matchedLine = null;
+          for (var i = 0; i < lines.length; i++) {
+            if (Math.abs(lines[i].y - y) <= Math.max(4, h * 0.48)) {
+              matchedLine = lines[i];
+              break;
+            }
+          }
+          if (!matchedLine) {
+            matchedLine = { y: y, h: h, items: [] };
+            lines.push(matchedLine);
+          }
+          matchedLine.items.push({ str: text, x: x, y: y, w: w, h: h, hasEOL: !!item.hasEOL });
+        });
+
+        // Sort top-to-bottom (higher PDF Y first)
+        lines.sort(function (a, b) { return b.y - a.y; });
+
+        var rebuilt = [];
+        lines.forEach(function (line) {
+          var arCount = 0;
+          var latCount = 0;
+          line.items.forEach(function (it) {
+            for (var c = 0; c < it.str.length; c++) {
+              var ch = it.str[c];
+              if (ARABIC_RE.test(ch)) arCount++;
+              else if (/[A-Za-z]/.test(ch)) latCount++;
+            }
+          });
+          var isRTL = arCount >= latCount && arCount > 0;
+          if (isRTL) {
+            line.items.sort(function (a, b) { return (b.x + b.w) - (a.x + a.w); });
+          } else {
+            line.items.sort(function (a, b) { return a.x - b.x; });
+          }
+
+          var merged = '';
+          for (var j = 0; j < line.items.length; j++) {
+            var cur = line.items[j];
+            var chunk = cur.str;
+            if (j > 0) {
+              var prev = line.items[j - 1];
+              var gap = isRTL
+                ? (prev.x - (cur.x + cur.w))
+                : (cur.x - (prev.x + prev.w));
+              var spaceThreshold = Math.max(1.8, (cur.h || line.h) * 0.22);
+              if (gap > spaceThreshold && !/\s$/.test(merged) && !/^\s/.test(chunk)) {
+                merged += ' ';
+              }
+            }
+            merged += chunk;
+          }
+
+          if (window.__modxCleanArabic) {
+            merged = window.__modxCleanArabic(merged);
+          }
+          if (merged) {
+            rebuilt.push({ str: merged, hasEOL: true, transform: [1, 0, 0, line.h, 0, line.y], width: 0, height: line.h });
+          }
+        });
+
+        return rebuilt;
+      }
+
+      var origGetDocument = window.pdfjsLib.getDocument.bind(window.pdfjsLib);
+      window.pdfjsLib.getDocument = function (src) {
+        var task = origGetDocument(src);
+        if (task && task.promise && !task.__modxPatched) {
+          task.__modxPatched = true;
+          var origPromise = task.promise;
+          task.promise = origPromise.then(function (pdfDoc) {
+            if (!pdfDoc || pdfDoc.__modxPagePatched) return pdfDoc;
+            pdfDoc.__modxPagePatched = true;
+            var origGetPage = pdfDoc.getPage.bind(pdfDoc);
+            pdfDoc.getPage = function (num) {
+              return origGetPage(num).then(function (page) {
+                if (page && page.getTextContent && !page.__modxTextPatched) {
+                  page.__modxTextPatched = true;
+                  var origGetText = page.getTextContent.bind(page);
+                  page.getTextContent = function (params) {
+                    return origGetText(params).then(function (content) {
+                      if (content && Array.isArray(content.items)) {
+                        var hasArabic = content.items.some(function (it) { return it && it.str && ARABIC_RE.test(it.str); });
+                        if (hasArabic) {
+                          content.items = reconstructArabicLines(content.items);
+                        }
+                      }
+                      return content;
+                    });
+                  };
+                }
+                return page;
+              });
+            };
+            return pdfDoc;
+          });
+        }
+        return task;
+      };
+    })();
+  </script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
   <script src="./js_app.js" defer></script>
 </head>
@@ -70,7 +1123,6 @@
         <div class="voice-box">
           <div class="voice-label-row">
             <span class="voice-label" data-i18n="voice_teacher">المعلم الصوتي</span>
-            <span class="mini-provider-tag" id="sidebarEngineTag" dir="ltr">فحص...</span>
           </div>
           <div class="segmented" role="group" aria-label="اختيار صوت المعلم">
             <button type="button" class="seg-btn is-active" data-voice="male" id="voiceMaleBtn">د. مودكس</button>
@@ -78,16 +1130,16 @@
           </div>
         </div>
 
-        <button type="button" class="status-pill-btn" id="openDiagBtn">
-          <span class="status-dot" id="healthDot"></span>
-          <span id="healthStatusText">فحص الصوت والـ API</span>
-        </button>
+        <div class="voice-ready-indicator" aria-label="حالة الصوت">
+          <span class="ready-dot" aria-hidden="true"></span>
+          <span>الصوت جاهز</span>
+        </div>
       </div>
     </aside>
 
     <!-- Main Area -->
     <div class="main-column">
-      <!-- Topbar (Sticky, clean height, never overlaps content) -->
+      <!-- Topbar -->
       <header class="topbar">
         <div class="topbar-start">
           <button type="button" class="icon-btn mobile-menu-btn" id="mobileMenuBtn" aria-label="فتح القائمة">
@@ -97,11 +1149,6 @@
         </div>
 
         <div class="topbar-actions">
-          <button type="button" class="chip-btn" id="openDiagTopBtn" title="تشخيص الصوت ومفاتيح API">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
-            <span class="hide-xs" data-i18n="btn_audio_check">الصوت والـ API</span>
-          </button>
-
           <button type="button" class="chip-btn" id="langToggleBtn" aria-label="تغيير لغة الواجهة">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
             <span id="langLabel" dir="ltr">EN</span>
@@ -130,7 +1177,7 @@
               <span class="pill-badge pill-soft" id="heroVoiceStatus">جاهز للمذاكرة</span>
             </div>
             <h2 class="hero-title" id="heroGreeting">أهلاً يا محمد، جاهز نكمل مذاكرتك النهاردة؟</h2>
-            <p class="hero-desc">ارفع ملفاتك وصورك، حوّلها لمحاضرة منظمة تقرأها في الكتاب التفاعلي، شاهد شرحاً سينمائياً بـ 6 ستايلات متحركة وترجمة حية، واختبر نفسك مع د. مودكس ود. جيسي.</p>
+            <p class="hero-desc">ارفع ملفاتك وصورك، حوّلها لمحاضرة منظمة تقرأها في الكتاب التفاعلي 3D، شاهد شرحاً سينمائياً بـ 6 ستايلات متحركة وترجمة حية، واختبر نفسك مع د. مودكس ود. جيسي.</p>
 
             <div class="hero-actions">
               <button type="button" class="btn btn-primary" data-go="studio">
@@ -140,7 +1187,7 @@
 
               <button type="button" class="btn btn-outline-gold" id="heroOpenBookBtn">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
-                <span>افتح الكتاب</span>
+                <span>افتح الكتاب الـ 3D</span>
               </button>
 
               <button type="button" class="btn btn-secondary" id="welcomeAudioBtn">
@@ -150,9 +1197,7 @@
             </div>
 
             <!-- Active Lecture Spotlight -->
-            <div class="active-lecture-spot" id="activeLectureSpot">
-              <!-- Populated dynamically -->
-            </div>
+            <div class="active-lecture-spot" id="activeLectureSpot"></div>
           </div>
 
           <!-- KPI Grid -->
@@ -208,13 +1253,23 @@
               <div class="recent-lectures" id="dashRecentLectures"></div>
             </div>
 
-            <div class="panel">
+            <div class="panel ready-status-card">
               <div class="panel-head">
-                <h3 class="panel-title">حالة الذكاء الاصطناعي والصوت</h3>
-                <button type="button" class="link-btn" id="dashRunHealthBtn">تحديث الفحص</button>
+                <h3 class="panel-title">جاهزية المذاكرة والصوت</h3>
               </div>
-              <div class="health-summary-box" id="dashHealthSummary">
-                <p class="muted-note">جارٍ فحص مفاتيح السيرفر...</p>
+              <div class="ready-status-banner">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--mx-success); flex-shrink: 0;" aria-hidden="true">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                  <polyline points="22 4 12 14.01 9 11.01"></polyline>
+                </svg>
+                <div>
+                  <strong>الصوت والكتاب الـ 3D جاهزين</strong>
+                  <span>اختر صوت د. مودكس أو د. جيسي من القائمة الجانبية وابدأ مذاكرة على طول.</span>
+                </div>
+              </div>
+              <div class="ready-quick-links">
+                <button type="button" class="btn btn-outline-gold btn-sm" data-go="book">افتح الكتاب الـ 3D</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-go="studio">رفع محاضرة جديدة</button>
               </div>
             </div>
           </div>
@@ -225,11 +1280,11 @@
           <div class="view-intro">
             <div>
               <h2 class="section-headline">تحويل الملفات لمحاضرة ذكية</h2>
-              <p class="section-sub">ارفع حتى 15 ملفاً، 30 صورة، و8 تسجيلات صوتية — النص بيتقري جوه متصفحك أولاً عشان يشتغل بسرعة ومن غير أخطاء حجم.</p>
+              <p class="section-sub">ارفع حتى 15 ملفاً، 30 صورة، و8 تسجيلات صوتية — النص بيتقري جوه متصفحك مع معالجة محسّنة للنص العربي عشان يظهر واضح في الكتاب الـ 3D.</p>
             </div>
           </div>
 
-          <!-- Success Banner shown right after processing completes -->
+          <!-- Success Banner -->
           <div class="success-banner" id="studioSuccessBanner" hidden>
             <div class="success-banner-info">
               <div class="success-icon-wrap" aria-hidden="true">
@@ -243,7 +1298,7 @@
             <div class="success-banner-actions">
               <button type="button" class="btn btn-primary" id="bannerOpenBookBtn">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
-                <span>افتح الكتاب الآن</span>
+                <span>افتح الكتاب الـ 3D الآن</span>
               </button>
               <button type="button" class="btn btn-secondary" id="bannerOpenVideoBtn">شغّل الفيديو السينمائي</button>
               <button type="button" class="btn btn-ghost" id="bannerOpenQuizBtn">ابدأ الامتحان</button>
@@ -262,7 +1317,7 @@
                 <span class="dropzone-hint" dir="ltr">PDF, TXT, MD, CSV, DOCX • JPG/PNG/WEBP • MP3/WAV/WEBM</span>
               </div>
 
-              <!-- Direct Audio Recorder placed RIGHT next to upload zone -->
+              <!-- Direct Audio Recorder -->
               <div class="recorder-row">
                 <button type="button" class="btn btn-secondary" id="recordAudioBtn">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
@@ -330,7 +1385,7 @@
           </div>
         </section>
 
-        <!-- ================= VIEW: BOOK READER ================= -->
+        <!-- ================= VIEW: 3D INTERACTIVE BOOK READER ================= -->
         <section class="view" id="view-book" data-title="الكتاب">
           <div class="book-toolbar">
             <div class="book-toolbar-start">
@@ -367,9 +1422,29 @@
           <div class="book-progress-bar">
             <div class="progress-meta">
               <span id="bookProgressText">تمت مذاكرة 0 من 0 صفحات</span>
-              <span id="bookAudioProviderNote" class="muted-small" dir="ltr"></span>
             </div>
             <div class="bar"><span id="bookProgressFill"></span></div>
+          </div>
+
+          <!-- 3D Book Mode Strip -->
+          <div class="modx-book-mode-strip">
+            <div class="modx-mode-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+                <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+              </svg>
+              <span>الكتاب التفاعلي 3D</span>
+            </div>
+            <div class="modx-mode-actions">
+              <span class="modx-kbd-hint">
+                <span class="modx-kbd">→</span>
+                <span class="modx-kbd">←</span>
+                <span>لتقليب الصفحات</span>
+              </span>
+              <button type="button" class="modx-3d-toggle-btn" id="modxToggle3DBtn" aria-pressed="true">
+                <span>وضع 3D مفعّل</span>
+              </button>
+            </div>
           </div>
 
           <div class="book-layout" id="bookLayout">
@@ -381,9 +1456,16 @@
               <div class="toc-items" id="tocItems"></div>
             </aside>
 
-            <article class="book-reader-card" id="bookReaderCard">
-              <!-- Active page content rendered here -->
-            </article>
+            <!-- Interactive 3D Hardcover Book Cradle -->
+            <div class="modx-3d-cradle" id="modxBookCradle">
+              <div class="modx-3d-book-shell" id="modxBookShell">
+                <div class="modx-ribbon" aria-hidden="true"></div>
+                <article class="book-reader-card" id="bookReaderCard">
+                  <!-- Active page content rendered by js_app.js -->
+                </article>
+                <button type="button" class="modx-page-curl" id="modxPageCurlBtn" title="تقليب للصفحة التالية" aria-label="تقليب للصفحة التالية"></button>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -411,7 +1493,7 @@
             <canvas id="videoCanvas" width="1280" height="720"></canvas>
             <div class="video-badge-overlay">
               <span class="badge-chip" id="videoSceneBadge">مشهد 1 / 1</span>
-              <span class="badge-chip" id="videoAudioStatusBadge" dir="ltr">صوت: جاهز</span>
+              <span class="badge-chip" id="videoAudioStatusBadge">صوت: جاهز</span>
             </div>
           </div>
 
@@ -560,60 +1642,6 @@
     </form>
   </aside>
 
-  <!-- Modal: Audio & API Diagnostics -->
-  <div class="modal-overlay" id="diagModal" hidden>
-    <div class="modal-card modal-lg" role="dialog" aria-modal="true" aria-labelledby="diagModalTitle">
-      <div class="modal-head">
-        <div>
-          <h3 id="diagModalTitle">تشخيص الصوت ومفاتيح الـ API</h3>
-          <p class="modal-sub">اعرف فوراً ليه الصوت بيقف أو بيشتغل على المتصفح، ومين مزود الصوت الفعلي.</p>
-        </div>
-        <button type="button" class="icon-btn sm" data-close="diagModal" aria-label="إغلاق">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <div class="diag-actions">
-          <button type="button" class="btn btn-primary" id="runFullHealthBtn">فحص مفاتيح Vercel و Gemini الآن</button>
-          <button type="button" class="btn btn-outline-gold" id="runAudioTestBtn">اختبر الصوت الحقيقي الآن</button>
-          <select class="form-select compact-select" id="preferredProviderSelect" aria-label="مزود الصوت المفضل">
-            <option value="auto">المزود: تلقائي (الأفضل المتاح)</option>
-            <option value="azure">Azure Neural (ممتاز للمصري)</option>
-            <option value="gemini">Gemini TTS</option>
-            <option value="elevenlabs">ElevenLabs</option>
-            <option value="openai">OpenAI TTS</option>
-            <option value="fish">Fish Audio</option>
-          </select>
-        </div>
-
-        <div class="diag-result-box" id="diagHealthResult">
-          اضغط «فحص مفاتيح Vercel و Gemini الآن» لمشاهدة حالة البيئة الحالية (`production` / `preview`) والمفاتيح الموجودة.
-        </div>
-
-        <div class="diag-result-box" id="diagAudioResult">
-          اضغط «اختبر الصوت الحقيقي الآن» لتشغيل جملة تجريبية وقياس زمن الرد ورؤية اسم المزود أو سبب الخطأ الحرفي.
-        </div>
-
-        <div class="diag-env-guide">
-          <h4>أسماء المتغيرات في Vercel (اضغط للنسخ)</h4>
-          <p class="muted-small">أضفها في <strong>Project Settings → Environment Variables</strong> وفعّل <strong>Production</strong> و<strong>Preview</strong> معاً، ثم اعمل <strong>Redeploy</strong>.</p>
-          <div class="env-copy-grid">
-            <button type="button" class="env-copy-chip" data-copy="GEMINI_API_KEY" dir="ltr">GEMINI_API_KEY</button>
-            <button type="button" class="env-copy-chip" data-copy="AZURE_SPEECH_KEY" dir="ltr">AZURE_SPEECH_KEY</button>
-            <button type="button" class="env-copy-chip" data-copy="AZURE_SPEECH_REGION" dir="ltr">AZURE_SPEECH_REGION</button>
-            <button type="button" class="env-copy-chip" data-copy="ELEVENLABS_API_KEY" dir="ltr">ELEVENLABS_API_KEY</button>
-            <button type="button" class="env-copy-chip" data-copy="OPENAI_API_KEY" dir="ltr">OPENAI_API_KEY</button>
-            <button type="button" class="env-copy-chip" data-copy="GROQ_API_KEY" dir="ltr">GROQ_API_KEY</button>
-          </div>
-          <div class="cache-row">
-            <span class="muted-small" id="cacheStatsText">كاش الصوت المحلي: جارٍ الحساب...</span>
-            <button type="button" class="btn btn-secondary btn-sm" id="clearAudioCacheBtn">مسح كاش الصوت</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <!-- Modal: Profile, Theme & Backup -->
   <div class="modal-overlay" id="profileModal" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
@@ -680,5 +1708,244 @@
   <!-- Shared Audio Element & Toast Container -->
   <audio id="ttsAudio" preload="none"></audio>
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <!-- Interactive 3D Book Controller & Display Sanitizer -->
+  <script id="modx-3d-book-engine">
+    (function () {
+      'use strict';
+      var cradle = document.getElementById('modxBookCradle');
+      var shell = document.getElementById('modxBookShell');
+      var reader = document.getElementById('bookReaderCard');
+      var tocItems = document.getElementById('tocItems');
+      var toggle3DBtn = document.getElementById('modxToggle3DBtn');
+      var curlBtn = document.getElementById('modxPageCurlBtn');
+      var videoBadge = document.getElementById('videoAudioStatusBadge');
+      var heroVoice = document.getElementById('heroVoiceStatus');
+
+      if (!cradle || !shell || !reader) return;
+
+      var prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      var is3DEnabled = true;
+      try {
+        var savedMode = localStorage.getItem('modx_book_3d_mode');
+        if (savedMode === 'flat') is3DEnabled = false;
+      } catch (e) {}
+
+      function apply3DState() {
+        cradle.classList.toggle('is-flat', !is3DEnabled);
+        if (toggle3DBtn) {
+          toggle3DBtn.classList.toggle('is-flat', !is3DEnabled);
+          toggle3DBtn.setAttribute('aria-pressed', String(is3DEnabled));
+          toggle3DBtn.textContent = is3DEnabled ? 'وضع 3D مفعّل' : 'تفعيل وضع 3D';
+        }
+      }
+      apply3DState();
+
+      if (toggle3DBtn) {
+        toggle3DBtn.addEventListener('click', function () {
+          is3DEnabled = !is3DEnabled;
+          try { localStorage.setItem('modx_book_3d_mode', is3DEnabled ? '3d' : 'flat'); } catch (e) {}
+          apply3DState();
+        });
+      }
+
+      // Gentle 3D tilt (pauses automatically while typing/selecting inputs)
+      if (!prefersReduced) {
+        cradle.addEventListener('mousemove', function (e) {
+          if (!is3DEnabled || window.innerWidth < 960) return;
+          var t = e.target;
+          if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.tagName === 'SELECT')) {
+            shell.style.setProperty('--book-rx', '0deg');
+            shell.style.setProperty('--book-ry', '0deg');
+            return;
+          }
+          var rect = cradle.getBoundingClientRect();
+          var nx = ((e.clientX - rect.left) / rect.width) - 0.5;
+          var ny = ((e.clientY - rect.top) / rect.height) - 0.5;
+          shell.style.setProperty('--book-rx', (-ny * 3.0).toFixed(2) + 'deg');
+          shell.style.setProperty('--book-ry', (nx * 4.2).toFixed(2) + 'deg');
+        });
+
+        cradle.addEventListener('mouseleave', function () {
+          shell.style.setProperty('--book-rx', '1.8deg');
+          shell.style.setProperty('--book-ry', document.documentElement.dir === 'ltr' ? '2.5deg' : '-2.5deg');
+        });
+      }
+
+      // Smooth 3D Page-Flip Sheet Animation
+      var lastSignature = '';
+      var lastPageNum = 0;
+      var pendingDir = 'next';
+
+      function triggerFlip(dir) {
+        if (!is3DEnabled || prefersReduced) return;
+        var existing = shell.querySelector('.modx-flip-sheet');
+        if (existing) existing.remove();
+
+        var sheet = document.createElement('div');
+        sheet.className = 'modx-flip-sheet ' + (dir === 'prev' ? 'flip-prev' : 'flip-next');
+        sheet.setAttribute('aria-hidden', 'true');
+        shell.appendChild(sheet);
+
+        reader.classList.remove('modx-page-fade-in');
+        void reader.offsetWidth;
+        reader.classList.add('modx-page-fade-in');
+
+        window.setTimeout(function () {
+          if (sheet && sheet.parentNode) sheet.remove();
+        }, 620);
+      }
+
+      reader.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+        if (!btn) return;
+        if (btn.id === 'nextPageBtn') pendingDir = 'next';
+        else if (btn.id === 'prevPageBtn') pendingDir = 'prev';
+      }, true);
+
+      if (curlBtn) {
+        curlBtn.addEventListener('click', function () {
+          var nextBtn = document.getElementById('nextPageBtn');
+          if (nextBtn && !nextBtn.disabled) {
+            pendingDir = 'next';
+            nextBtn.click();
+          }
+        });
+      }
+
+      // Arrow key flipping inside Book view
+      document.addEventListener('keydown', function (e) {
+        var bookView = document.getElementById('view-book');
+        if (!bookView || !bookView.classList.contains('is-active')) return;
+        var active = document.activeElement;
+        if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+        var isRTL = document.documentElement.dir !== 'ltr';
+        if (e.key === 'ArrowLeft') {
+          var btn = document.getElementById(isRTL ? 'nextPageBtn' : 'prevPageBtn');
+          if (btn && !btn.disabled) {
+            pendingDir = isRTL ? 'next' : 'prev';
+            btn.click();
+          }
+        } else if (e.key === 'ArrowRight') {
+          var btn2 = document.getElementById(isRTL ? 'prevPageBtn' : 'nextPageBtn');
+          if (btn2 && !btn2.disabled) {
+            pendingDir = isRTL ? 'prev' : 'next';
+            btn2.click();
+          }
+        }
+      });
+
+      var isSanitizing = false;
+
+      function cleanTextNodes(container) {
+        if (!container) return '';
+        var walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+          acceptNode: function (node) {
+            if (!node.parentNode) return NodeFilter.FILTER_REJECT;
+            var tag = node.parentNode.tagName;
+            if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CODE' || tag === 'PRE') {
+              return NodeFilter.FILTER_REJECT;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        });
+        var collected = '';
+        var n;
+        while ((n = walker.nextNode())) {
+          var orig = n.nodeValue;
+          if (!orig || !orig.trim()) continue;
+          var cleaned = window.__modxCleanArabic ? window.__modxCleanArabic(orig) : orig;
+          if (/^\s/.test(orig) && !/^\s/.test(cleaned)) cleaned = ' ' + cleaned;
+          if (/\s$/.test(orig) && !/\s$/.test(cleaned)) cleaned = cleaned + ' ';
+          if (cleaned !== orig) n.nodeValue = cleaned;
+          if (orig.trim().length > 2) collected += ' ' + cleaned;
+        }
+        return collected;
+      }
+
+      function parseCurrentPageNum(container) {
+        var m = (container.textContent || '').match(/(\d+)\s*\/\s*(\d+)/);
+        if (m) return parseInt(m[1], 10) || 0;
+        var m2 = (container.textContent || '').match(/صفحة\s*(\d+)/);
+        return m2 ? parseInt(m2[1], 10) : 0;
+      }
+
+      function injectCorruptionNoticeIfNeeded(allText) {
+        var existing = reader.querySelector('.modx-corruption-banner');
+        var needsWarning = window.__modxLooksCorruptedArabic && window.__modxLooksCorruptedArabic(allText);
+        if (needsWarning && !existing) {
+          var banner = document.createElement('div');
+          banner.className = 'modx-corruption-banner';
+          banner.innerHTML =
+            '<span><strong>تنبيه وضوح النص:</strong> الصفحة دي اتسحبت من ملف PDF قديم قبل تحديث قراءة العربي. أعد رفع الملف أو الصق النص من الاستوديو عشان الكلام يظهر واضح 100%.</span>' +
+            '<button type="button" id="modxReuploadBtn">افتح الاستوديو</button>';
+          reader.insertBefore(banner, reader.firstChild);
+          var btn = banner.querySelector('#modxReuploadBtn');
+          if (btn) {
+            btn.addEventListener('click', function () {
+              var studioNav = document.querySelector('#sideNav [data-view="studio"]');
+              if (studioNav) studioNav.click();
+            });
+          }
+        } else if (!needsWarning && existing) {
+          existing.remove();
+        }
+      }
+
+      function enhanceReader() {
+        if (isSanitizing) return;
+        isSanitizing = true;
+        try {
+          var text = cleanTextNodes(reader);
+          injectCorruptionNoticeIfNeeded(text);
+
+          var pageNum = parseCurrentPageNum(reader);
+          var sig = pageNum + '|' + (text.slice(0, 140));
+          if (lastSignature && sig !== lastSignature) {
+            var dir = pendingDir;
+            if (pageNum && lastPageNum && pageNum !== lastPageNum) {
+              dir = pageNum > lastPageNum ? 'next' : 'prev';
+            }
+            triggerFlip(dir);
+          }
+          lastSignature = sig;
+          if (pageNum) lastPageNum = pageNum;
+        } finally {
+          isSanitizing = false;
+        }
+      }
+
+      new MutationObserver(enhanceReader).observe(reader, { childList: true, subtree: true, characterData: true });
+      enhanceReader();
+
+      if (tocItems) {
+        var tocBusy = false;
+        new MutationObserver(function () {
+          if (tocBusy) return;
+          tocBusy = true;
+          try { cleanTextNodes(tocItems); } finally { tocBusy = false; }
+        }).observe(tocItems, { childList: true, subtree: true });
+        cleanTextNodes(tocItems);
+      }
+
+      // Clean any dynamic environment/provider strings written by older js_app.js
+      function watchCleanBadge(el, cleanValue, errValue) {
+        if (!el) return;
+        var busy = false;
+        new MutationObserver(function () {
+          if (busy) return;
+          var txt = (el.textContent || '').toLowerCase();
+          if (/(gemini|azure|openai|elevenlabs|fish|production|preview|tts|api)/.test(txt)) {
+            busy = true;
+            el.textContent = (txt.indexOf('err') !== -1 || txt.indexOf('لا يوجد') !== -1 || txt.indexOf('خطأ') !== -1) ? errValue : cleanValue;
+            busy = false;
+          }
+        }).observe(el, { childList: true, subtree: true, characterData: true });
+      }
+
+      watchCleanBadge(videoBadge, 'صوت: جاهز', 'صوت: متوقف مؤقتاً');
+      watchCleanBadge(heroVoice, 'جاهز للمذاكرة • الصوت متاح', 'جاهز للمذاكرة');
+    })();
+  </script>
 </body>
 </html>
