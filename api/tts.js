@@ -1,4 +1,6 @@
-// Vercel Serverless Function: /api/tts (Diagnostic + Resilient Engine — Dr. MoDx / Dr. Jessy)
+// Vercel Serverless Function: POST /api/tts
+// Multi-Provider Studio Arabic Voice Engine for Modx Academy v2
+// Supports: Azure AI Speech (ar-EG Neural), Gemini TTS, ElevenLabs, OpenAI TTS, Fish Audio
 
 function cleanSecret(val) {
   return String(val || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
@@ -8,7 +10,17 @@ function sanitizeErr(msg) {
   return String(msg || '')
     .replace(/key=[^&\s"']+/gi, 'key=***')
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '***')
-    .slice(0, 180);
+    .replace(/sk-[0-9A-Za-z_-]{16,}/g, '***')
+    .slice(0, 200);
+}
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
 function getGeminiKeys() {
@@ -27,15 +39,16 @@ function getGeminiKeys() {
 
 function fetchWithTimeout(url, options, timeoutMs) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), Math.max(1000, timeoutMs));
+  const t = setTimeout(() => ctrl.abort(), Math.max(1200, timeoutMs));
   return fetch(url, { ...options, signal: ctrl.signal }).finally(() => clearTimeout(t));
 }
 
 function cleanForSpeech(text) {
   return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
     .replace(/<[^>]*>/g, ' ')
     .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/[*#_`>•~]+/g, ' ')
+    .replace(/[*#_`>•~|]+/g, ' ')
     .replace(/(^|\s)[-–—]+\s+/g, '$1 ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -45,14 +58,14 @@ function smartTruncate(text, maxLen) {
   const s = String(text || '').trim();
   if (s.length <= maxLen) return s;
   const slice = s.slice(0, maxLen);
-  const lastBreak = Math.max(
+  const cut = Math.max(
     slice.lastIndexOf('.'),
     slice.lastIndexOf('؟'),
     slice.lastIndexOf('!'),
     slice.lastIndexOf('،'),
     slice.lastIndexOf(' ')
   );
-  return (lastBreak > maxLen * 0.6 ? slice.slice(0, lastBreak) : slice).trim();
+  return (cut > maxLen * 0.55 ? slice.slice(0, cut) : slice).trim();
 }
 
 function parseSampleRate(mimeType) {
@@ -81,69 +94,287 @@ function pcm16ToWav(pcmBuffer, sampleRate = 24000) {
   return Buffer.concat([header, data]);
 }
 
+function getTtsModels() {
+  const env = cleanSecret(process.env.GEMINI_TTS_MODELS || process.env.GEMINI_TTS_MODEL)
+    .split(',').map(m => m.trim()).filter(Boolean);
+  const out = [...env];
+  if (!out.includes('gemini-2.5-flash-preview-tts')) out.push('gemini-2.5-flash-preview-tts');
+  return out;
+}
+
 function getTextModels() {
   const env = cleanSecret(process.env.GEMINI_MODELS || process.env.GEMINI_MODEL)
     .split(',').map(m => m.trim()).filter(Boolean);
   return env.length ? env : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 }
 
-function getTtsModels() {
-  const env = cleanSecret(process.env.GEMINI_TTS_MODELS || process.env.GEMINI_TTS_MODEL)
-    .split(',').map(m => m.trim()).filter(Boolean);
-  // يمكنك إضافة موديلات أخرى من Vercel عبر GEMINI_TTS_MODELS مفصولة بفاصلة
-  return env.length ? env : ['gemini-2.5-flash-preview-tts'];
-}
+async function generateSpokenScript(rawText, { name, studentGender, voiceGender, age, lang }, keys, deadline) {
+  const who = name ? name.trim().split(/\s+/)[0] : (studentGender === 'female' ? 'شاطرة' : 'بطل');
+  const isF = voiceGender === 'female';
+  const prompt = lang === 'en'
+    ? `You are ${isF ? 'Dr. Jessy' : 'Dr. MoDx'}, a clear, warm professor talking to ${who}${age ? ` (age ${age})` : ''}. Rewrite the lecture text below into a crisp spoken script (110 to 160 words). Natural prose, zero markdown, zero bullets:\n\n${rawText.slice(0, 4500)}`
+    : `${isF ? 'أنتِ دكتورة جيسي — أستاذة جامعية مصرية شاطرة وواضحة' : 'أنت دكتور مودكس — أستاذ جامعي مصري شاطر وواضح'}.
+حوّل المحتوى التالي لشرح صوتي مصري عامي نظيف وممتع ومفهوم لـ ${who} (${studentGender === 'female' ? 'مؤنث' : 'مذكر'}) في حدود 110 إلى 160 كلمة فقط.
+ممنوع أي رموز (* # - •) أو عناوين أو قوائم. جمل قصيرة ومباشرة مع مثال واحد بسيط ونقطة امتحان.
 
-async function callFastScriptBackup(prompt, deadline) {
+المحتوى:
+${rawText.slice(0, 4500)}`;
+
   const groqKey = cleanSecret(process.env.GROQ_API_KEY);
-  if (groqKey && deadline - Date.now() > 4000) {
+  if (groqKey && deadline - Date.now() > 4500) {
     try {
       const r = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqKey}` },
         body: JSON.stringify({
           model: cleanSecret(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile',
-          temperature: 0.72,
+          temperature: 0.65,
           messages: [{ role: 'user', content: prompt }]
         })
-      }, Math.min(10000, deadline - Date.now() - 1000));
+      }, Math.min(8000, deadline - Date.now() - 1000));
       if (r.ok) {
         const d = await r.json();
         const t = d?.choices?.[0]?.message?.content;
-        if (t && t.trim().length > 60) return cleanForSpeech(t);
+        if (t && t.trim().length > 40) return cleanForSpeech(t);
       }
     } catch (e) {}
   }
 
-  const openaiKey = cleanSecret(process.env.OPENAI_API_KEY);
-  if (openaiKey && deadline - Date.now() > 4000) {
-    try {
-      const r = await fetchWithTimeout('https://api.openai.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
-        body: JSON.stringify({
-          model: cleanSecret(process.env.OPENAI_MODEL) || 'gpt-4o-mini',
-          temperature: 0.72,
-          messages: [{ role: 'user', content: prompt }]
-        })
-      }, Math.min(12000, deadline - Date.now() - 1000));
-      if (r.ok) {
+  if (keys.length && deadline - Date.now() > 4500) {
+    for (const model of getTextModels()) {
+      const rem = deadline - Date.now();
+      if (rem < 4000) break;
+      try {
+        const r = await fetchWithTimeout(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(keys[0])}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: { temperature: 0.65, maxOutputTokens: 500 }
+            })
+          },
+          Math.min(9000, rem - 1000)
+        );
+        if (!r.ok) continue;
         const d = await r.json();
-        const t = d?.choices?.[0]?.message?.content;
-        if (t && t.trim().length > 60) return cleanForSpeech(t);
-      }
-    } catch (e) {}
+        const txt = d?.candidates?.[0]?.content?.parts?.find(p => p?.text)?.text;
+        if (txt && txt.trim().length > 40) return cleanForSpeech(txt);
+      } catch (e) {}
+    }
   }
-  return null;
+  return smartTruncate(cleanForSpeech(rawText), 900);
 }
 
-async function callFishAudioTts(text, gender, timeoutMs) {
-  const fishKey = cleanSecret(process.env.FISH_API_KEY);
-  if (!fishKey) return { buffer: null, error: null };
+// 1. Azure AI Speech Neural (Egyptian Arabic: ar-EG-ShakirNeural / ar-EG-SalmaNeural)
+async function callAzureTts(text, gender, isArabic, timeoutMs) {
+  const key = cleanSecret(process.env.AZURE_SPEECH_KEY);
+  const region = cleanSecret(process.env.AZURE_SPEECH_REGION);
+  if (!key || !region) return { buffer: null, error: null, skipped: true };
+
+  const voice = isArabic
+    ? (gender === 'female'
+        ? (cleanSecret(process.env.AZURE_VOICE_FEMALE) || 'ar-EG-SalmaNeural')
+        : (cleanSecret(process.env.AZURE_VOICE_MALE) || 'ar-EG-ShakirNeural'))
+    : (gender === 'female' ? 'en-US-AriaNeural' : 'en-US-AndrewNeural');
+
+  const xmlLang = isArabic ? 'ar-EG' : 'en-US';
+  const safeText = escapeXml(smartTruncate(text, 1600));
+  const ssml = `<speak version="1.0" xml:lang="${xmlLang}"><voice name="${voice}"><prosody rate="0%" pitch="0%">${safeText}</prosody></voice></speak>`;
+
+  try {
+    const r = await fetchWithTimeout(
+      `https://${encodeURIComponent(region)}.tts.speech.microsoft.com/cognitiveservices/v1`,
+      {
+        method: 'POST',
+        headers: {
+          'Ocp-Apim-Subscription-Key': key,
+          'Content-Type': 'application/ssml+xml',
+          'X-Microsoft-OutputFormat': 'audio-24khz-96kbitrate-mono-mp3',
+          'User-Agent': 'ModxAcademy/2.0'
+        },
+        body: ssml
+      },
+      timeoutMs
+    );
+    if (!r.ok) {
+      const body = await r.text().catch(() => '');
+      return { buffer: null, error: `azure:${r.status}:${sanitizeErr(body)}` };
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 500) {
+      return { buffer: buf, contentType: 'audio/mpeg', provider: `azure:${voice}`, error: null };
+    }
+    return { buffer: null, error: 'azure:empty_audio' };
+  } catch (e) {
+    return { buffer: null, error: `azure:err:${sanitizeErr(e?.name || e?.message || e)}` };
+  }
+}
+
+// 2. Gemini TTS (with fallback voice names)
+async function callGeminiTts(text, gender, isArabic, keys, deadline) {
+  if (!keys.length) return { buffer: null, error: null, skipped: true };
+
+  const primaryVoice = gender === 'female'
+    ? (cleanSecret(process.env.GEMINI_VOICE_FEMALE) || 'Sulafat')
+    : (cleanSecret(process.env.GEMINI_VOICE_MALE) || 'Iapetus');
+  const fallbackVoice = gender === 'female' ? 'Kore' : 'Orus';
+  const voices = primaryVoice === fallbackVoice ? [primaryVoice] : [primaryVoice, fallbackVoice];
+
+  const cleanText = smartTruncate(text, 950);
+  const stylePrompt = isArabic
+    ? `Read only the transcript below in warm, natural, clear Cairo Egyptian Arabic (ar-EG) like a friendly university teacher. Pronounce English technical terms naturally:\n\n${cleanText}`
+    : `Read only the transcript below warmly and clearly like a university professor:\n\n${cleanText}`;
+
+  const models = getTtsModels();
+  const errors = [];
+  const start = Math.floor(Math.random() * keys.length);
+
+  for (const model of models) {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[(start + i) % keys.length];
+      for (const voiceName of voices) {
+        const rem = deadline - Date.now();
+        if (rem < 3500) {
+          errors.push('gemini:time_budget_exhausted');
+          return { buffer: null, error: errors.join(' | ') };
+        }
+        try {
+          const r = await fetchWithTimeout(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: stylePrompt }] }],
+                generationConfig: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } }
+                }
+              })
+            },
+            Math.min(16000, rem - 1000)
+          );
+          if (!r.ok) {
+            const errBody = await r.text().catch(() => '');
+            errors.push(`gemini:${model}:${voiceName}:${r.status}:${sanitizeErr(errBody)}`);
+            // If key/quota/model failed (not voice name), don't retry second voice on same key+model
+            if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 429) break;
+            continue;
+          }
+          const d = await r.json();
+          const parts = d?.candidates?.[0]?.content?.parts || [];
+          const audioPart = parts.find(p => p?.inlineData?.data);
+          const b64 = audioPart?.inlineData?.data;
+          if (!b64) {
+            const reason = d?.promptFeedback?.blockReason || d?.candidates?.[0]?.finishReason || 'empty_audio';
+            errors.push(`gemini:${model}:${voiceName}:${reason}`);
+            continue;
+          }
+          const sampleRate = parseSampleRate(audioPart?.inlineData?.mimeType);
+          const wav = pcm16ToWav(Buffer.from(b64, 'base64'), sampleRate);
+          return { buffer: wav, contentType: 'audio/wav', provider: `gemini:${model}:${voiceName}`, error: null };
+        } catch (e) {
+          errors.push(`gemini:${model}:${voiceName}:err:${sanitizeErr(e?.name || e?.message || e)}`);
+          break;
+        }
+      }
+    }
+  }
+  return { buffer: null, error: errors.join(' | ') || 'gemini:failed' };
+}
+
+// 3. ElevenLabs Multilingual v2
+async function callElevenLabsTts(text, gender, timeoutMs) {
+  const elKey = cleanSecret(process.env.ELEVENLABS_API_KEY);
+  if (!elKey) return { buffer: null, error: null, skipped: true };
+  const voiceId = gender === 'female'
+    ? (cleanSecret(process.env.ELEVENLABS_VOICE_FEMALE) || 'EXAVITQu4vr4xnSDxMaL')
+    : (cleanSecret(process.env.ELEVENLABS_VOICE_MALE) || 'TxGEqnHWrfWFTfGW9XjX');
+  const modelId = cleanSecret(process.env.ELEVENLABS_MODEL) || 'eleven_multilingual_v2';
+
+  try {
+    const r = await fetchWithTimeout(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'xi-api-key': elKey },
+        body: JSON.stringify({
+          text: smartTruncate(text, 1400),
+          model_id: modelId,
+          voice_settings: { stability: 0.45, similarity_boost: 0.78 }
+        })
+      },
+      timeoutMs
+    );
+    if (!r.ok) {
+      const body = await r.text().catch(() => '');
+      return { buffer: null, error: `eleven:${r.status}:${sanitizeErr(body)}` };
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 500) {
+      return { buffer: buf, contentType: 'audio/mpeg', provider: `elevenlabs:${modelId}`, error: null };
+    }
+    return { buffer: null, error: 'eleven:empty_audio' };
+  } catch (e) {
+    return { buffer: null, error: `eleven:err:${sanitizeErr(e?.name || e?.message || e)}` };
+  }
+}
+
+// 4. OpenAI Audio Speech (tts-1 or gpt-4o-mini-tts)
+async function callOpenAiTts(text, gender, isArabic, timeoutMs) {
+  const key = cleanSecret(process.env.OPENAI_API_KEY);
+  if (!key) return { buffer: null, error: null, skipped: true };
+  const model = cleanSecret(process.env.OPENAI_TTS_MODEL) || 'tts-1';
+  const voice = gender === 'female'
+    ? (cleanSecret(process.env.OPENAI_VOICE_FEMALE) || 'nova')
+    : (cleanSecret(process.env.OPENAI_VOICE_MALE) || 'onyx');
+
+  const payload = {
+    model,
+    voice,
+    input: smartTruncate(text, 1400),
+    response_format: 'mp3'
+  };
+  if (model.includes('gpt-4o-mini-tts')) {
+    payload.instructions = isArabic
+      ? 'Speak in clear, warm Egyptian Arabic like a helpful university professor.'
+      : 'Speak warmly and clearly like a university professor.';
+  }
+
+  try {
+    const r = await fetchWithTimeout('https://api.openai.com/v1/audio/speech', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`
+      },
+      body: JSON.stringify(payload)
+    }, timeoutMs);
+    if (!r.ok) {
+      const body = await r.text().catch(() => '');
+      return { buffer: null, error: `openai:${r.status}:${sanitizeErr(body)}` };
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 500) {
+      return { buffer: buf, contentType: 'audio/mpeg', provider: `openai:${model}:${voice}`, error: null };
+    }
+    return { buffer: null, error: 'openai:empty_audio' };
+  } catch (e) {
+    return { buffer: null, error: `openai:err:${sanitizeErr(e?.name || e?.message || e)}` };
+  }
+}
+
+// 5. Fish Audio
+async function callFishTts(text, gender, timeoutMs) {
+  const key = cleanSecret(process.env.FISH_API_KEY);
+  if (!key) return { buffer: null, error: null, skipped: true };
   const refId = gender === 'female'
     ? cleanSecret(process.env.FISH_REFERENCE_ID_FEMALE)
     : cleanSecret(process.env.FISH_REFERENCE_ID);
   if (!refId) return { buffer: null, error: 'fish:missing_reference_id' };
+
   const models = cleanSecret(process.env.FISH_MODELS || 's2.1-pro-free,s3-pro-free')
     .split(',').map(m => m.trim()).filter(Boolean);
   let lastErr = '';
@@ -151,13 +382,9 @@ async function callFishAudioTts(text, gender, timeoutMs) {
     try {
       const r = await fetchWithTimeout('https://api.fish.audio/v1/tts', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${fishKey}`,
-          model
-        },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`, model },
         body: JSON.stringify({
-          text: smartTruncate(text, 1500),
+          text: smartTruncate(text, 1400),
           reference_id: refId,
           format: 'mp3',
           normalize: true
@@ -169,7 +396,9 @@ async function callFishAudioTts(text, gender, timeoutMs) {
         continue;
       }
       const buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length > 500) return { buffer: buf, error: null };
+      if (buf.length > 500) {
+        return { buffer: buf, contentType: 'audio/mpeg', provider: `fish:${model}`, error: null };
+      }
       lastErr = `fish:${model}:empty_audio`;
     } catch (e) {
       lastErr = `fish:${model}:err:${sanitizeErr(e?.name || e?.message || e)}`;
@@ -178,130 +407,39 @@ async function callFishAudioTts(text, gender, timeoutMs) {
   return { buffer: null, error: lastErr || 'fish:failed' };
 }
 
-async function callElevenLabsTts(text, gender, timeoutMs) {
-  const elKey = cleanSecret(process.env.ELEVENLABS_API_KEY);
-  if (!elKey) return { buffer: null, error: null };
-  const voiceId = gender === 'female'
-    ? (cleanSecret(process.env.ELEVENLABS_VOICE_FEMALE) || 'EXAVITQu4vr4xnSDxMaL')
-    : (cleanSecret(process.env.ELEVENLABS_VOICE_MALE) || 'TxGEqnHWrfWFTfGW9XjX');
-  try {
-    const r = await fetchWithTimeout(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'xi-api-key': elKey },
-        body: JSON.stringify({
-          text: smartTruncate(text, 1400),
-          model_id: cleanSecret(process.env.ELEVENLABS_MODEL) || 'eleven_multilingual_v2'
-        })
-      },
-      timeoutMs
-    );
-    if (!r.ok) {
-      const body = await r.text().catch(() => '');
-      return { buffer: null, error: `eleven:${r.status}:${sanitizeErr(body)}` };
-    }
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length > 500) return { buffer: buf, error: null };
-    return { buffer: null, error: 'eleven:empty_audio' };
-  } catch (e) {
-    return { buffer: null, error: `eleven:err:${sanitizeErr(e?.name || e?.message || e)}` };
-  }
-}
-
-async function generateFullEgyptianLecture(rawText, name, studentGender, voiceGender, age, lang, keys, deadline) {
-  const who = name ? name.trim().split(/\s+/)[0] : (studentGender === 'female' ? 'شاطرة' : 'بطل');
-  const isF = voiceGender === 'female';
-  const ageHint = age ? `سن الطالب ${age} سنة — اختار أسلوب وتشبيهات تناسب سنه.` : '';
-
-  const prompt = lang === 'en'
-    ? `You are ${isF ? 'Dr. Jessy' : 'Dr. MoDx'}, a warm, clear professor talking directly to ${who}.
-${age ? `Student age: ${age}.` : ''}
-Turn the lecture below into a focused, engaging spoken lecture (160 to 220 words). Do NOT skip key concepts or exam traps. Plain spoken prose only (no markdown):
-
-${rawText.slice(0, 6000)}`
-    : `${isF ? 'أنتِ دكتورة جيسي — أستاذة جامعية مصرية شاطرة جداً وبتبسط أصعب المواضيع' : 'أنت دكتور مودكس — أستاذ جامعي مصري شاطر جداً وبتبسط أصعب المواضيع'}.
-${ageHint}
-اشرح المحاضرة اللي تحت لطالب مصري اسمه ${who} (${studentGender === 'female' ? 'بصيغة المؤنث' : 'بصيغة المذكر'}) بحيث يفهمها من أول مرة.
-
-اكتب الشرح بسلاسة طبيعية (من 160 إلى 220 كلمة، من غير عناوين أو نجوم أو أرقام قوائم):
-1. افتتاحية قصيرة جداً تقول المحاضرة دي عن إيه وليه مهمة.
-2. شرح أهم المفاهيم بالترتيب مع مثال واحد بسيط من الحياة اليومية.
-3. توضيح المصطلحات الإنجليزية ببساطة.
-4. ختام بمطب امتحان مشهور وملخص في جملة واحدة.
-
-قواعد: عامية مصرية نظيفة، جمل قصيرة سهلة النطق، وممنوع أي رموز (* # - •).
-
-محتوى المحاضرة:
-${rawText.slice(0, 6000)}`;
-
-  const fastBackup = await callFastScriptBackup(prompt, deadline);
-  if (fastBackup) return fastBackup;
-
-  const models = getTextModels();
-  if (keys.length) {
-    const start = Math.floor(Math.random() * keys.length);
-    for (const model of models) {
-      for (let i = 0; i < keys.length; i++) {
-        const remaining = deadline - Date.now();
-        if (remaining < 4000) break;
-        const key = keys[(start + i) % keys.length];
-        try {
-          const r = await fetchWithTimeout(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                generationConfig: { temperature: 0.7, maxOutputTokens: 700 }
-              })
-            },
-            Math.min(12000, remaining - 1000)
-          );
-          if (!r.ok) continue;
-          const d = await r.json();
-          const txt = d?.candidates?.[0]?.content?.parts?.find(p => p?.text)?.text;
-          if (txt && txt.trim().length > 60) return cleanForSpeech(txt);
-        } catch (e) {}
-      }
-    }
-  }
-  return smartTruncate(cleanForSpeech(rawText), 1100);
-}
-
-function sendAudio(res, { buffer, contentType, provider, isLectureMode, script, errors }) {
+function sendAudio(res, { buffer, contentType, provider, isLectureMode, script, errors, startedAt }) {
+  const latency = Date.now() - startedAt;
   if (isLectureMode) {
     const dataUrl = `data:${contentType};base64,${buffer.toString('base64')}`;
-    if (dataUrl.length > 3_900_000) {
-      return res.status(200).json({
-        script,
-        audioUrl: null,
-        ttsProvider: provider,
-        ttsErrors: [...errors, 'audio_too_large_for_json']
-      });
+    if (dataUrl.length > 3900000) {
+      return res.status(200).json({ script, audioUrl: null, provider, latencyMs: latency, ttsErrors: [...errors, 'audio_too_large'] });
     }
-    return res.status(200).json({ script, audioUrl: dataUrl, ttsProvider: provider });
+    return res.status(200).json({ script, audioUrl: dataUrl, provider, latencyMs: latency });
   }
   res.setHeader('Content-Type', contentType);
   res.setHeader('X-TTS-Provider', provider);
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-TTS-Latency-Ms', String(latency));
+  res.setHeader('Access-Control-Expose-Headers', 'X-TTS-Provider, X-TTS-Latency-Ms');
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
   return res.status(200).send(buffer);
 }
 
 module.exports = async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'POST') return res.status(405).json({ error: { code: 'bad_request' } });
+  if (req.method !== 'POST') return res.status(405).json({ error: { code: 'method_not_allowed' } });
 
-  // حد زمني آمن عشان Vercel ميفصلش من غير رسالة خطأ واضحة (ارفع TTS_BUDGET_MS لو زودت maxDuration)
-  const budgetMs = Number(process.env.TTS_BUDGET_MS) || 25000;
-  const deadline = Date.now() + budgetMs;
-
+  const startedAt = Date.now();
+  const budgetMs = Number(process.env.TTS_BUDGET_MS) || 26000;
+  const deadline = startedAt + budgetMs;
   const keys = getGeminiKeys();
-  const hasFish = !!(cleanSecret(process.env.FISH_API_KEY));
-  const hasEleven = !!(cleanSecret(process.env.ELEVENLABS_API_KEY));
-  const hasGroq = !!(cleanSecret(process.env.GROQ_API_KEY));
-  const hasOpenai = !!(cleanSecret(process.env.OPENAI_API_KEY));
+
+  const configured = {
+    azure: !!(cleanSecret(process.env.AZURE_SPEECH_KEY) && cleanSecret(process.env.AZURE_SPEECH_REGION)),
+    gemini: keys.length > 0,
+    elevenlabs: !!cleanSecret(process.env.ELEVENLABS_API_KEY),
+    openai: !!cleanSecret(process.env.OPENAI_API_KEY),
+    fish: !!(cleanSecret(process.env.FISH_API_KEY) && (cleanSecret(process.env.FISH_REFERENCE_ID) || cleanSecret(process.env.FISH_REFERENCE_ID_FEMALE)))
+  };
 
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
@@ -313,151 +451,83 @@ module.exports = async function handler(req, res) {
     const lang = body.lang === 'en' ? 'en' : 'ar';
     const isLectureMode = body.mode === 'lecture';
     const isScriptOnly = body.mode === 'script_only';
-    const isFast = body.fast === true;
+    const preferred = String(body.provider || 'auto').toLowerCase().trim();
 
-    if (!rawText) return res.status(400).json({ error: { code: 'bad_request' } });
+    if (!rawText) return res.status(400).json({ error: { code: 'empty_text', detail: 'النص المطلوب تحويله لصوت فارغ.' } });
 
     if (isScriptOnly) {
-      if (!keys.length && !hasGroq && !hasOpenai) {
-        return res.status(503).json({
-          error: { code: 'no_key', providers: { geminiKeys: 0, groq: false, openai: false } }
-        });
-      }
-      const script = await generateFullEgyptianLecture(
-        rawText, studentName, studentGender, gender, studentAge, lang, keys, deadline
-      );
+      const script = await generateSpokenScript(rawText, { name: studentName, studentGender, voiceGender: gender, age: studentAge, lang }, keys, deadline);
       return res.status(200).json({ script });
     }
 
-    if (!keys.length && !hasFish && !hasEleven) {
+    const anyConfigured = Object.values(configured).some(Boolean);
+    if (!anyConfigured) {
       return res.status(503).json({
         error: {
           code: 'no_key',
-          detail: 'missing_GEMINI_API_KEY_in_vercel_env_or_redeploy_needed',
-          providers: { geminiKeys: 0, fishConfigured: false, elevenConfigured: false }
+          vercelEnv: process.env.VERCEL_ENV || 'local',
+          detail: 'مفيش أي مفتاح TTS واصل للبيئة دي على Vercel. اتأكد من تفعيل Production و Preview ثم اعمل Redeploy.',
+          configured
         }
       });
     }
 
     const spokenText = isLectureMode
-      ? await generateFullEgyptianLecture(rawText, studentName, studentGender, gender, studentAge, lang, keys, deadline)
+      ? await generateSpokenScript(rawText, { name: studentName, studentGender, voiceGender: gender, age: studentAge, lang }, keys, deadline)
       : smartTruncate(cleanForSpeech(rawText), 1000);
 
+    if (!spokenText) return res.status(400).json({ error: { code: 'empty_after_clean', detail: 'مفيش كلام واضح بعد تنظيف النص.' } });
     const isArabic = /[\u0600-\u06FF]/.test(spokenText);
-    const voiceName = gender === 'female'
-      ? (cleanSecret(process.env.GEMINI_VOICE_FEMALE) || 'Sulafat')
-      : (cleanSecret(process.env.GEMINI_VOICE_MALE) || 'Iapetus');
 
-    // برومبت قصير وواضح عشان الموديل ميتأخرش وميقرأش التعليمات بصوت عالي
-    const stylePrompt = isArabic
-      ? `Speak naturally in Cairo Egyptian Arabic (ar-EG) as a ${gender === 'female' ? 'warm, gentle, clear female' : 'clear, calm, confident male'} university teacher with natural pauses. Pronounce English technical terms accurately. Read only the transcript below.\n\nTranscript:\n${spokenText}`
-      : `Speak warmly and clearly like a university professor with natural breathing pauses. Read only the transcript below.\n\nTranscript:\n${spokenText}`;
+    const envOrder = cleanSecret(process.env.TTS_PRIORITY || 'azure,gemini,elevenlabs,openai,fish')
+      .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    const validProviders = ['azure', 'gemini', 'elevenlabs', 'openai', 'fish'];
+    let order = [...new Set([...envOrder, ...validProviders])].filter(p => validProviders.includes(p));
+    if (preferred !== 'auto' && validProviders.includes(preferred)) {
+      order = [preferred, ...order.filter(p => p !== preferred)];
+    }
 
     const errors = [];
-    const useFishFirst = process.env.FISH_PRIORITY === 'true';
-
-    if (useFishFirst && hasFish && deadline - Date.now() > 3500) {
-      const fishRes = await callFishAudioTts(spokenText, gender, Math.min(12000, deadline - Date.now() - 1000));
-      if (fishRes.buffer) {
-        return sendAudio(res, { buffer: fishRes.buffer, contentType: 'audio/mpeg', provider: 'fish', isLectureMode, script: spokenText, errors });
+    for (const p of order) {
+      const rem = deadline - Date.now();
+      if (rem < 3000) {
+        errors.push('time_budget_exhausted');
+        break;
       }
-      if (fishRes.error) errors.push(fishRes.error);
-    }
+      let out = null;
+      if (p === 'azure') out = await callAzureTts(spokenText, gender, isArabic, Math.min(10000, rem - 800));
+      else if (p === 'gemini') out = await callGeminiTts(spokenText, gender, isArabic, keys, deadline);
+      else if (p === 'elevenlabs') out = await callElevenLabsTts(spokenText, gender, Math.min(11000, rem - 800));
+      else if (p === 'openai') out = await callOpenAiTts(spokenText, gender, isArabic, Math.min(11000, rem - 800));
+      else if (p === 'fish') out = await callFishTts(spokenText, gender, Math.min(11000, rem - 800));
 
-    if (keys.length) {
-      const models = getTtsModels();
-      const start = Math.floor(Math.random() * keys.length);
-      for (const model of models) {
-        for (let i = 0; i < keys.length; i++) {
-          const remaining = deadline - Date.now();
-          if (remaining < 3500) {
-            errors.push('time_budget_exhausted');
-            break;
-          }
-          const key = keys[(start + i) % keys.length];
-          try {
-            const gRes = await fetchWithTimeout(
-              `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  contents: [{ parts: [{ text: stylePrompt }] }],
-                  generationConfig: {
-                    responseModalities: ['AUDIO'],
-                    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } }
-                  }
-                })
-              },
-              Math.min(isFast ? 12000 : 15000, remaining - 1000)
-            );
-            if (!gRes.ok) {
-              const errBody = await gRes.text().catch(() => '');
-              errors.push(`gemini:${model}:${gRes.status}:${sanitizeErr(errBody)}`);
-              continue;
-            }
-            const d = await gRes.json();
-            const parts = d?.candidates?.[0]?.content?.parts || [];
-            const audioPart = parts.find(p => p?.inlineData?.data);
-            const b64 = audioPart?.inlineData?.data;
-            if (!b64) {
-              const blockReason = d?.promptFeedback?.blockReason || d?.candidates?.[0]?.finishReason || 'empty_audio';
-              errors.push(`gemini:${model}:${blockReason}`);
-              continue;
-            }
-            const sampleRate = parseSampleRate(audioPart?.inlineData?.mimeType);
-            const wav = pcm16ToWav(Buffer.from(b64, 'base64'), sampleRate);
-            return sendAudio(res, {
-              buffer: wav,
-              contentType: 'audio/wav',
-              provider: `gemini:${model}:${voiceName}`,
-              isLectureMode,
-              script: spokenText,
-              errors
-            });
-          } catch (e) {
-            errors.push(`gemini:${model}:err:${sanitizeErr(e?.name || e?.message || e)}`);
-          }
-        }
+      if (out && out.buffer) {
+        return sendAudio(res, {
+          buffer: out.buffer,
+          contentType: out.contentType,
+          provider: out.provider,
+          isLectureMode,
+          script: spokenText,
+          errors,
+          startedAt
+        });
       }
-    } else {
-      errors.push('gemini:no_key');
-    }
-
-    if (!useFishFirst && hasFish && deadline - Date.now() > 3500) {
-      const fishBackup = await callFishAudioTts(spokenText, gender, Math.min(10000, deadline - Date.now() - 1000));
-      if (fishBackup.buffer) {
-        return sendAudio(res, { buffer: fishBackup.buffer, contentType: 'audio/mpeg', provider: 'fish', isLectureMode, script: spokenText, errors });
-      }
-      if (fishBackup.error) errors.push(fishBackup.error);
-    }
-
-    if (hasEleven && deadline - Date.now() > 3500) {
-      const elRes = await callElevenLabsTts(spokenText, gender, Math.min(10000, deadline - Date.now() - 1000));
-      if (elRes.buffer) {
-        return sendAudio(res, { buffer: elRes.buffer, contentType: 'audio/mpeg', provider: 'elevenlabs', isLectureMode, script: spokenText, errors });
-      }
-      if (elRes.error) errors.push(elRes.error);
+      if (out && out.error) errors.push(out.error);
     }
 
     if (isLectureMode) {
-      return res.status(200).json({ script: spokenText, audioUrl: null, ttsErrors: errors });
+      return res.status(200).json({ script: spokenText, audioUrl: null, ttsErrors: errors, vercelEnv: process.env.VERCEL_ENV || 'local' });
     }
     return res.status(503).json({
       error: {
         code: 'tts_busy',
+        vercelEnv: process.env.VERCEL_ENV || 'local',
         detail: errors[0] || 'all_providers_failed',
         errors,
-        providers: {
-          geminiKeys: keys.length,
-          fishConfigured: hasFish,
-          elevenConfigured: hasEleven
-        }
+        configured
       }
     });
   } catch (e) {
-    return res.status(500).json({
-      error: { code: 'server', detail: sanitizeErr(e?.message || e) }
-    });
+    return res.status(500).json({ error: { code: 'server', detail: sanitizeErr(e?.message || e) } });
   }
 };
