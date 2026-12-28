@@ -1,14 +1,18 @@
 // Vercel Serverless Function: /api/grade
 // Checks handwritten notebook photos or typed essay/formula solutions in warm Egyptian Arabic.
 
+function cleanSecret(val) {
+  return String(val || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
 function sendErr(res, status, code) {
   return res.status(status).json({ error: { code } });
 }
 
 function getGeminiKeys() {
-  const ded = (process.env.GEMINI_KEY_GRADE || process.env.GEMINI_KEYS_GRADE || '').split(',').map(k => k.trim()).filter(Boolean);
-  const multi = (process.env.GEMINI_API_KEYS || '').split(',').map(k => k.trim()).filter(Boolean);
-  const single = (process.env.GEMINI_API_KEY || '').trim();
+  const ded = cleanSecret(process.env.GEMINI_KEY_GRADE || process.env.GEMINI_KEYS_GRADE).split(',').map(cleanSecret).filter(Boolean);
+  const multi = cleanSecret(process.env.GEMINI_API_KEYS).split(',').map(cleanSecret).filter(Boolean);
+  const single = cleanSecret(process.env.GEMINI_API_KEY);
   const seen = new Set();
   return [...ded, ...multi, ...(single ? [single] : [])].filter(k => {
     if (!k || seen.has(k)) return false;
@@ -17,8 +21,45 @@ function getGeminiKeys() {
   });
 }
 
+function getGeminiModels() {
+  const env = cleanSecret(process.env.GEMINI_MODELS || process.env.GEMINI_MODEL)
+    .split(',').map(m => m.trim()).filter(Boolean);
+  return env.length ? env : ['gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+}
+
 async function callGradeBackup(prompt, imageData, imageMime) {
-  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  // 1. OpenRouter (supports images via Nemotron 3.5 Super VL!)
+  const openrouterKey = cleanSecret(process.env.OPENROUTER_API_KEY);
+  if (openrouterKey) {
+    try {
+      const content = [{ type: 'text', text: prompt }];
+      if (imageData) {
+        const clean = imageData.replace(/^data:[^;]+;base64,/, '');
+        content.push({ type: 'image_url', image_url: { url: `data:${imageMime || 'image/jpeg'};base64,${clean}` } });
+      }
+      const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openrouterKey}`,
+          'X-Title': 'Modx Academy'
+        },
+        body: JSON.stringify({
+          model: cleanSecret(process.env.OPENROUTER_MODEL) || 'nvidia/nemotron-3.5-super-vl:free',
+          temperature: 0.3,
+          messages: [{ role: 'user', content }]
+        })
+      });
+      if (r.ok) {
+        const d = await r.json();
+        const txt = d?.choices?.[0]?.message?.content;
+        if (txt && txt.trim()) return txt.trim();
+      }
+    } catch (e) {}
+  }
+
+  // 2. OpenAI
+  const openaiKey = cleanSecret(process.env.OPENAI_API_KEY);
   if (openaiKey) {
     try {
       const content = [{ type: 'text', text: prompt }];
@@ -29,7 +70,7 @@ async function callGradeBackup(prompt, imageData, imageMime) {
       const r = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
-        body: JSON.stringify({ model: process.env.OPENAI_MODEL || 'gpt-4o-mini', temperature: 0.3, messages: [{ role: 'user', content }] })
+        body: JSON.stringify({ model: cleanSecret(process.env.OPENAI_MODEL) || 'gpt-4o-mini', temperature: 0.3, messages: [{ role: 'user', content }] })
       });
       if (r.ok) {
         const d = await r.json();
@@ -38,13 +79,15 @@ async function callGradeBackup(prompt, imageData, imageMime) {
       }
     } catch (e) {}
   }
-  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+
+  // 3. Groq (text only)
+  const groqKey = cleanSecret(process.env.GROQ_API_KEY);
   if (groqKey && !imageData) {
     try {
       const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqKey}` },
-        body: JSON.stringify({ model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile', temperature: 0.3, messages: [{ role: 'user', content: prompt }] })
+        body: JSON.stringify({ model: cleanSecret(process.env.GROQ_MODEL) || 'openai/gpt-oss-120b', temperature: 0.3, messages: [{ role: 'user', content: prompt }] })
       });
       if (r.ok) {
         const d = await r.json();
@@ -56,19 +99,13 @@ async function callGradeBackup(prompt, imageData, imageMime) {
   return null;
 }
 
-function getGeminiModels() {
-  const env = (process.env.GEMINI_MODELS || process.env.GEMINI_MODEL || '')
-    .split(',').map(m => m.trim()).filter(Boolean);
-  return env.length ? env : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
-}
-
 module.exports = async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return sendErr(res, 405, 'bad_request');
 
   const keys = getGeminiKeys();
-  const hasBackup = Boolean((process.env.OPENAI_API_KEY || '').trim() || (process.env.GROQ_API_KEY || '').trim());
+  const hasBackup = Boolean(cleanSecret(process.env.OPENROUTER_API_KEY) || cleanSecret(process.env.OPENAI_API_KEY) || cleanSecret(process.env.GROQ_API_KEY));
   if (!keys.length && !hasBackup) return sendErr(res, 500, 'no_key');
 
   try {
@@ -114,32 +151,35 @@ ${studentAnswerText ? `إجابة الطالب المكتوبة: ${studentAnswer
       });
     }
 
-    const models = getGeminiModels();
-    const start = Math.floor(Math.random() * keys.length);
-    for (const model of models) {
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[(start + i) % keys.length];
-        try {
-          const r = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts }],
-                generationConfig: { temperature: 0.3, maxOutputTokens: 1200 }
-              })
+    if (keys.length) {
+      const models = getGeminiModels();
+      const start = Math.floor(Math.random() * keys.length);
+      for (const model of models) {
+        for (let i = 0; i < keys.length; i++) {
+          const key = keys[(start + i) % keys.length];
+          try {
+            const r = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contents: [{ role: 'user', parts }],
+                  generationConfig: { temperature: 0.3, maxOutputTokens: 1200 }
+                })
+              }
+            );
+            if (!r.ok) continue;
+            const d = await r.json();
+            const feedback = d?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (feedback && feedback.trim()) {
+              return res.status(200).json({ feedback: feedback.trim() });
             }
-          );
-          if (!r.ok) continue;
-          const d = await r.json();
-          const feedback = d?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (feedback && feedback.trim()) {
-            return res.status(200).json({ feedback: feedback.trim() });
-          }
-        } catch (e) {}
+          } catch (e) {}
+        }
       }
     }
+
     const backupFeedback = await callGradeBackup(prompt, imageData, imageMime);
     if (backupFeedback) return res.status(200).json({ feedback: backupFeedback });
     return sendErr(res, 503, 'busy');
