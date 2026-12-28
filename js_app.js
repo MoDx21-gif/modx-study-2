@@ -161,6 +161,7 @@
   let lastHealth = null;
   let ttsPlaying = false;
   let currentAudioKey = null;
+  let ttsRunId = 0;
   let mediaRecorder = null;
   let recordChunks = [];
   let recordStartTs = 0;
@@ -347,6 +348,7 @@
 
   // ---------------- Audio / TTS Engine ----------------
   function stopMainAudio() {
+    ttsRunId++;
     const a = $('ttsAudio');
     if (a) {
       a.pause();
@@ -354,6 +356,9 @@
         URL.revokeObjectURL(a.dataset.url);
         a.dataset.url = '';
       }
+    }
+    if (videoAudioEl) {
+      videoAudioEl.pause();
     }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     ttsPlaying = false;
@@ -441,13 +446,17 @@
       return;
     }
     stopMainAudio();
+    const myRunId = ttsRunId;
     const noteEl = noteElId ? $(noteElId) : null;
     if (noteEl) noteEl.textContent = 'جارٍ تجهيز الصوت...';
 
     try {
       const { blob, provider, latencyMs } = await fetchTtsBlob(text);
+      if (myRunId !== ttsRunId) return;
+
       const url = URL.createObjectURL(blob);
       const a = $('ttsAudio');
+      if (a.dataset.url) URL.revokeObjectURL(a.dataset.url);
       a.dataset.url = url;
       a.src = url;
       a.playbackRate = speedElId && $(speedElId) ? Number($(speedElId).value || 1) : 1;
@@ -459,13 +468,15 @@
       if (noteEl) noteEl.textContent = `${provider}${latencyMs ? ` • ${latencyMs}ms` : ''}`;
       $('sidebarEngineTag').textContent = provider.split(':')[0];
 
-      a.onended = () => stopMainAudio();
+      a.onended = () => { if (myRunId === ttsRunId) stopMainAudio(); };
       a.onerror = () => {
+        if (myRunId !== ttsRunId) return;
         stopMainAudio();
         toast('المتصفح معرفش يشغل ملف الصوت — جرّب افتح فحص الصوت والـ API.', 'err');
       };
       await a.play();
     } catch (e) {
+      if (myRunId !== ttsRunId) return;
       stopMainAudio();
       if (noteEl) noteEl.textContent = 'تعذر تشغيل صوت السيرفر';
       toast(e.message, 'err');
@@ -520,6 +531,7 @@
       row('Azure Speech (صوت مصري)', p.azureSpeech?.configured, p.azureSpeech?.region || ''),
       row('ElevenLabs TTS', p.elevenlabs?.configured),
       row('Groq AI (سرعة فائقة)', p.groq?.configured),
+      row('OpenRouter AI (احتياطي)', p.openrouter?.configured),
       row('OpenAI AI & TTS', p.openai?.configured)
     ].join('');
   }
@@ -554,7 +566,7 @@
       const { blob, provider, latencyMs } = await fetchTtsBlob(testText, { skipCache: true });
       const url = URL.createObjectURL(blob);
       const a = $('ttsAudio');
-      if (a.dataset.url) URL.revokeObjectURL(a.dataset.url);
+      stopMainAudio();
       a.dataset.url = url;
       a.src = url;
       await a.play();
@@ -586,6 +598,7 @@
 
   function navigateTo(view) {
     if (!$(`view-${view}`)) return;
+    stopMainAudio();
     if (currentView === 'video' && view !== 'video') pauseVideo();
     currentView = view;
     document.querySelectorAll('.view').forEach((v) => v.classList.remove('is-active'));
@@ -763,7 +776,6 @@
       });
     }
     updateUploadCounters();
-    // Auto-fill title placeholder from first filename
     if (!$('lectureTitleInput').value.trim() && uploadedItems.length) {
       const cleanName = uploadedItems[0].name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
       if (cleanName) $('lectureTitleInput').value = cleanName;
@@ -886,7 +898,6 @@
       });
     }
 
-    // Build honest local review questions from actual chunks
     const questions = pages.slice(0, 6).map((p, i) => ({
       difficulty: i < 2 ? 'easy' : i < 4 ? 'medium' : 'hard',
       q: `أي فكرة رئيسية تمت تغطيتها في صفحة "${p.title}"؟`,
@@ -936,14 +947,12 @@
     const baseImages = [];
 
     try {
-      // Step 1: Extract text from documents in browser
       for (let i = 0; i < docItems.length; i++) {
         setProgress(8 + (i / Math.max(1, docItems.length)) * 32, `جارٍ قراءة الملف ${i + 1} من ${docItems.length}: ${docItems[i].name}`);
         const t = await extractTextFromFile(docItems[i]);
         if (t) combinedText += `\n\n--- ${docItems[i].name} ---\n${t}`;
       }
 
-      // Step 2: Compress up to 3 images for OCR/Vision
       for (let i = 0; i < Math.min(3, imageItems.length); i++) {
         setProgress(42 + i * 5, `جارٍ تجهيز الصورة ${i + 1}...`);
         const dUrl = await compressImageToDataUrl(imageItems[i].file);
@@ -957,7 +966,6 @@
       let result = null;
       let usedFallbackReason = '';
 
-      // Step 3: Call AI structuring endpoint
       setProgress(62, 'جارٍ تحليل المحاضرة وتوليد الصفحات والأسئلة بالذكاء الاصطناعي...');
       try {
         const res = await fetch('/api/lecture', {
@@ -1004,7 +1012,6 @@
       currentPageIndex = 0;
       saveState();
 
-      // Clear form
       uploadedItems = [];
       updateUploadCounters();
       $('lectureTitleInput').value = '';
@@ -1013,7 +1020,6 @@
       setProgress(100, 'تم بنجاح!');
       setTimeout(() => { $('processProgressBox').hidden = true; }, 700);
 
-      // Show prominent Success Banner with "افتح الكتاب الآن"
       const banner = $('studioSuccessBanner');
       banner.hidden = false;
       $('successBannerTitle').textContent = `تم تجهيز "${newLec.title}" بنجاح!`;
@@ -1127,7 +1133,6 @@
       };
       mediaRecorder.start();
 
-      // Optional live Arabic transcription
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (SR) {
         try {
@@ -1206,6 +1211,7 @@
 
     $('tocItems').querySelectorAll('[data-pg]').forEach((b) => {
       b.onclick = () => {
+        stopMainAudio();
         currentPageIndex = Number(b.dataset.pg);
         renderBook();
       };
@@ -1290,8 +1296,8 @@
       lec.notes[currentPageIndex] = e.target.value;
       saveState();
     };
-    $('prevPageBtn').onclick = () => { if (currentPageIndex > 0) { currentPageIndex--; renderBook(); } };
-    $('nextPageBtn').onclick = () => { if (currentPageIndex < lec.pages.length - 1) { currentPageIndex++; renderBook(); } };
+    $('prevPageBtn').onclick = () => { if (currentPageIndex > 0) { stopMainAudio(); currentPageIndex--; renderBook(); } };
+    $('nextPageBtn').onclick = () => { if (currentPageIndex < lec.pages.length - 1) { stopMainAudio(); currentPageIndex++; renderBook(); } };
   }
 
   // ---------------- Upgraded 1280×720 HD Cinematic Video Engine ----------------
@@ -1396,14 +1402,12 @@
     const th = VIDEO_THEMES[state.videoStyle] || VIDEO_THEMES.gold;
     const progress = videoDuration > 0 ? Math.min(1, tSec / videoDuration) : 0;
 
-    // Animated diagonal gradient background
     const g = ctx.createLinearGradient(0, 0, W, H);
     g.addColorStop(0, th.bg1);
     g.addColorStop(1, th.bg2);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle geometric grid + drifting particles
     ctx.strokeStyle = th.line;
     ctx.lineWidth = 1;
     ctx.globalAlpha = 0.25;
@@ -1428,801 +1432,10 @@
       ctx.globalAlpha = 1;
     }
 
-    // Top accent glow orb
     const rad = ctx.createRadialGradient(W * 0.85, H * 0.14, 10, W * 0.85, H * 0.14, 340);
     rad.addColorStop(0, th.accent + '2b');
     rad.addColorStop(1, 'transparent');
     ctx.fillStyle = rad;
     ctx.fillRect(0, 0, W, H);
 
-    // Top progress strip
-    ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    ctx.fillRect(0, 0, W, 6);
-    ctx.fillStyle = th.accent;
-    ctx.fillRect(W - W * progress, 0, W * progress, 6);
-
-    // Branding watermark (top-right inside RTL)
-    ctx.direction = 'ltr';
-    ctx.textAlign = 'right';
-    ctx.fillStyle = th.accent;
-    ctx.font = '700 20px "JetBrains Mono", monospace';
-    ctx.fillText('MODX ACADEMY', W - 56, 56);
-
-    // Scene title (RTL)
-    ctx.direction = 'rtl';
-    ctx.textAlign = 'right';
-    ctx.fillStyle = th.muted;
-    ctx.font = '700 22px "Cairo", sans-serif';
-    ctx.fillText(`${lec.subject || 'محاضرة'}  •  المشهد ${videoSceneIdx + 1} من ${lec.pages.length}`, W - 56, 104);
-
-    // Animated gold accent bar
-    const titleAlpha = Math.min(1, tSec / 0.5 + 0.2);
-    ctx.globalAlpha = titleAlpha;
-    ctx.fillStyle = th.accent;
-    drawRoundedRect(ctx, W - 56 - 110, 122, 110, 6, 3);
-    ctx.fill();
-
-    ctx.fillStyle = th.text;
-    ctx.font = '800 44px "Cairo", sans-serif';
-    const titleLines = wrapCanvasText(ctx, page.title, W - 130).slice(0, 2);
-    titleLines.forEach((ln, idx) => ctx.fillText(ln, W - 56, 178 + idx * 54));
-    ctx.globalAlpha = 1;
-
-    const bodyTop = 178 + titleLines.length * 54 + 18;
-
-    // Scene Layout Renderer
-    if (page.layout === 'code' && page.codeBlock) {
-      drawRoundedRect(ctx, 72, bodyTop, W - 144, 300, 18);
-      ctx.fillStyle = '#0c0f15';
-      ctx.fill();
-      ctx.strokeStyle = th.accent;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Code header dots
-      ['#ef4444', '#f59e0b', '#10b981'].forEach((col, i) => {
-        ctx.fillStyle = col;
-        ctx.beginPath(); ctx.arc(106 + i * 22, bodyTop + 26, 6, 0, Math.PI * 2); ctx.fill();
-      });
-
-      ctx.direction = 'ltr';
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = '500 22px "JetBrains Mono", monospace';
-      const codeLines = page.codeBlock.split('\n');
-      const revealChars = Math.floor(page.codeBlock.length * Math.min(1, Math.max(0.25, progress * 1.45)));
-      let used = 0;
-      codeLines.slice(0, 9).forEach((ln, i) => {
-        if (used >= revealChars) return;
-        const shown = ln.slice(0, Math.max(0, revealChars - used));
-        ctx.fillText(shown, 102, bodyTop + 72 + i * 28);
-        used += ln.length + 1;
-      });
-    } else if (page.layout === 'diagram' && page.diagramNodes?.length) {
-      const nodes = page.diagramNodes.slice(0, 4);
-      const boxW = 240, boxH = 128, gap = 44;
-      const totalW = nodes.length * boxW + (nodes.length - 1) * gap;
-      const startX = (W + totalW) / 2 - boxW;
-      const cy = bodyTop + 70;
-      nodes.forEach((n, i) => {
-        const thresh = i * 0.14;
-        const a = Math.max(0, Math.min(1, (progress - thresh) / 0.15 + 0.15));
-        const x = startX - i * (boxW + gap);
-        ctx.globalAlpha = a;
-        drawRoundedRect(ctx, x, cy, boxW, boxH, 18);
-        ctx.fillStyle = th.card;
-        ctx.fill();
-        ctx.strokeStyle = th.accent;
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-
-        ctx.direction = 'rtl';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = th.accent;
-        ctx.font = '800 22px "Cairo", sans-serif';
-        ctx.fillText(`${i + 1}`, x + boxW / 2, cy + 36);
-        ctx.fillStyle = th.text;
-        ctx.font = '700 24px "Cairo", sans-serif';
-        wrapCanvasText(ctx, n, boxW - 28).slice(0, 2).forEach((ln, li) => {
-          ctx.fillText(ln, x + boxW / 2, cy + 74 + li * 30);
-        });
-
-        if (i < nodes.length - 1) {
-          ctx.fillStyle = th.accent;
-          ctx.font = '800 34px "Cairo", sans-serif';
-          ctx.fillText('←', x - gap / 2, cy + boxH / 2 + 10);
-        }
-      });
-      ctx.globalAlpha = 1;
-    } else if (page.layout === 'table' && page.table?.headers?.length) {
-      const cols = page.table.headers.length;
-      const tblW = W - 144;
-      const colW = tblW / cols;
-      const rowH = 54;
-      drawRoundedRect(ctx, 72, bodyTop, tblW, rowH * (1 + Math.min(4, page.table.rows.length)), 16);
-      ctx.fillStyle = th.card;
-      ctx.fill();
-      ctx.strokeStyle = th.line;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      ctx.direction = 'rtl';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = th.accent;
-      ctx.font = '800 24px "Cairo", sans-serif';
-      page.table.headers.forEach((h, ci) => {
-        const cx = W - 72 - ci * colW - colW / 2;
-        ctx.fillText(String(h).slice(0, 24), cx, bodyTop + 36);
-      });
-      page.table.rows.slice(0, 4).forEach((r, ri) => {
-        const a = Math.max(0.1, Math.min(1, (progress - ri * 0.1) / 0.14 + 0.15));
-        ctx.globalAlpha = a;
-        const ry = bodyTop + rowH * (ri + 1);
-        ctx.strokeStyle = th.line;
-        ctx.beginPath(); ctx.moveTo(72, ry); ctx.lineTo(W - 72, ry); ctx.stroke();
-        ctx.fillStyle = th.text;
-        ctx.font = '600 21px "Cairo", sans-serif';
-        r.slice(0, cols).forEach((c, ci) => {
-          const cx = W - 72 - ci * colW - colW / 2;
-          ctx.fillText(String(c).slice(0, 30), cx, ry + 35);
-        });
-      });
-      ctx.globalAlpha = 1;
-    } else {
-      // Concept / Trap card layout with progressive bullets
-      const isTrap = page.layout === 'trap';
-      drawRoundedRect(ctx, 72, bodyTop, W - 144, 290, 20);
-      ctx.fillStyle = th.card;
-      ctx.fill();
-      ctx.strokeStyle = isTrap ? '#f5b041' : th.accent;
-      ctx.lineWidth = isTrap ? 3 : 2;
-      ctx.stroke();
-
-      const items = (page.bullets && page.bullets.length ? page.bullets : page.paragraphs || []).slice(0, 4);
-      ctx.direction = 'rtl';
-      ctx.textAlign = 'right';
-      items.forEach((item, i) => {
-        const a = Math.max(0.1, Math.min(1, (progress - i * 0.12) / 0.15 + 0.15));
-        ctx.globalAlpha = a;
-        const iy = bodyTop + 56 + i * 62;
-        ctx.fillStyle = isTrap ? '#f5b041' : th.accent;
-        ctx.beginPath(); ctx.arc(W - 112, iy - 7, 7, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = th.text;
-        ctx.font = '600 25px "Cairo", sans-serif';
-        const line = wrapCanvasText(ctx, item, W - 260)[0] || '';
-        ctx.fillText(line, W - 134, iy);
-      });
-      ctx.globalAlpha = 1;
-    }
-
-    // Animated Captions Bar (bottom of HD canvas!)
-    if ($('videoCaptionsToggle')?.checked) {
-      const script = page.spokenScript || page.paragraphs?.[0] || '';
-      const words = script.split(/\s+/).filter(Boolean);
-      const activeWordIdx = Math.min(words.length - 1, Math.floor(progress * words.length));
-      const winSize = 11;
-      const startW = Math.max(0, Math.floor(activeWordIdx / winSize) * winSize);
-      const chunk = words.slice(startW, startW + winSize).join(' ');
-      if (chunk) {
-        drawRoundedRect(ctx, 90, H - 108, W - 180, 74, 16);
-        ctx.fillStyle = th.capBg;
-        ctx.fill();
-        ctx.direction = 'rtl';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = state.videoStyle === 'paper' ? '#fff7e6' : th.text;
-        ctx.font = '700 27px "Cairo", sans-serif';
-        ctx.fillText(chunk, W / 2, H - 62);
-      }
-    }
-  }
-
-  function ensureVideoAudioRouting() {
-    if (!videoAudioEl) {
-      videoAudioEl = new Audio();
-      videoAudioEl.crossOrigin = 'anonymous';
-    }
-    return videoAudioEl;
-  }
-
-  async function playVideo() {
-    const lec = getActiveLecture();
-    const page = lec?.pages?.[videoSceneIdx];
-    if (!page) return;
-    videoPlaying = true;
-    $('videoPlayLabel').textContent = 'إيقاف مؤقت';
-
-    const useAudio = $('videoAudioToggle').checked;
-    videoAudioReady = false;
-    $('videoAudioStatusBadge').textContent = useAudio ? 'صوت: جارٍ التحضير...' : 'صوت: مكتوم';
-
-    if (useAudio) {
-      const script = page.spokenScript || page.paragraphs?.join(' ') || page.title;
-      try {
-        const { blob, provider } = await fetchTtsBlob(script);
-        if (!videoPlaying) return;
-        const a = ensureVideoAudioRouting();
-        if (a.dataset.url) URL.revokeObjectURL(a.dataset.url);
-        const url = URL.createObjectURL(blob);
-        a.dataset.url = url;
-        a.src = url;
-        a.playbackRate = Number($('videoSpeedSelect').value || 1);
-        await new Promise((res) => {
-          a.onloadedmetadata = () => res();
-          a.onerror = () => res();
-          setTimeout(res, 1800);
-        });
-        if (Number.isFinite(a.duration) && a.duration > 2) videoDuration = a.duration;
-        else videoDuration = 16;
-        a.currentTime = Math.min(videoElapsed, Math.max(0, videoDuration - 0.5));
-        await a.play();
-        videoAudioReady = true;
-        $('videoAudioStatusBadge').textContent = `صوت: ${provider.split(':')[0]}`;
-      } catch (e) {
-        videoAudioReady = false;
-        videoDuration = Math.max(12, Math.min(28, ((page.spokenScript || '').split(/\s+/).length || 30) * 0.42));
-        $('videoAudioStatusBadge').textContent = 'صوت: غير متاح (تشغيل بصري)';
-      }
-    } else {
-      videoDuration = Math.max(10, Math.min(24, ((page.spokenScript || page.paragraphs?.[0] || '').split(/\s+/).length || 24) * 0.38));
-    }
-
-    videoLastTs = performance.now();
-    const tick = (now) => {
-      if (!videoPlaying) return;
-      const spd = Number($('videoSpeedSelect').value || 1);
-      if (videoAudioReady && videoAudioEl && !videoAudioEl.paused) {
-        videoElapsed = videoAudioEl.currentTime;
-      } else {
-        videoElapsed += ((now - videoLastTs) / 1000) * spd;
-      }
-      videoLastTs = now;
-      drawVideoFrame(videoElapsed);
-      updateVideoMeta(lec);
-
-      if (videoElapsed >= videoDuration) {
-        if (videoSceneIdx < lec.pages.length - 1) {
-          videoSceneIdx++;
-          videoElapsed = 0;
-          renderSceneStrip(lec);
-          if (videoAudioEl) videoAudioEl.pause();
-          playVideo();
-          return;
-        } else {
-          pauseVideo();
-          if (videoExporting && videoRecorder && videoRecorder.state === 'recording') videoRecorder.stop();
-          return;
-        }
-      }
-      videoRafId = requestAnimationFrame(tick);
-    };
-    videoRafId = requestAnimationFrame(tick);
-  }
-
-  function pauseVideo() {
-    videoPlaying = false;
-    $('videoPlayLabel').textContent = 'تشغيل العرض';
-    if (videoRafId) cancelAnimationFrame(videoRafId);
-    if (videoAudioEl) videoAudioEl.pause();
-  }
-
-  async function toggleExportWebm() {
-    if (videoExporting && videoRecorder?.state === 'recording') {
-      videoRecorder.stop();
-      return;
-    }
-    const canvas = $('videoCanvas');
-    if (!canvas.captureStream || !window.MediaRecorder) {
-      toast('متصفحك لا يدعم تصدير فيديو WebM مباشرة.', 'err');
-      return;
-    }
-    const lec = getActiveLecture();
-    const stream = canvas.captureStream(30);
-    // Attach audio stream safely once if audio toggle is on
-    if ($('videoAudioToggle').checked) {
-      try {
-        const a = ensureVideoAudioRouting();
-        if (!videoAudioCtx) {
-          videoAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
-          videoAudioSource = videoAudioCtx.createMediaElementSource(a);
-          videoAudioDest = videoAudioCtx.createMediaStreamDestination();
-          videoAudioSource.connect(videoAudioDest);
-          videoAudioSource.connect(videoAudioCtx.destination);
-        }
-        if (videoAudioCtx.state === 'suspended') await videoAudioCtx.resume();
-        videoAudioDest.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
-      } catch {}
-    }
-    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-      ? 'video/webm;codecs=vp9,opus'
-      : 'video/webm';
-    const chunks = [];
-    videoRecorder = new MediaRecorder(stream, { mimeType: mime });
-    videoRecorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    videoRecorder.onstop = () => {
-      videoExporting = false;
-      $('exportVideoText').textContent = 'تحميل الفيديو (WebM)';
-      const blob = new Blob(chunks, { type: 'video/webm' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `modx-video-${(lec?.title || 'lecture').replace(/[^\w\u0600-\u06FF]+/g, '_')}.webm`;
-      a.click();
-      toast('تم تحميل الفيديو السينمائي (.webm)!', 'ok');
-    };
-    videoExporting = true;
-    $('exportVideoText').textContent = 'إيقاف وحفظ الفيديو...';
-    videoSceneIdx = 0;
-    videoElapsed = 0;
-    videoRecorder.start();
-    toast('جارٍ تسجيل كل المشاهد وحفظها كفيديو — لا تغلق التبويب!', 'ok');
-    playVideo();
-  }
-
-  // ---------------- Smart Quizzes ----------------
-  function renderQuizView() {
-    populateLectureSelects();
-    const lec = getActiveLecture();
-    const allQ = lec?.questions || [];
-    quizQuestions = allQ.filter((q) => q.difficulty === quizDiff);
-    if (!quizQuestions.length) quizQuestions = allQ.slice(0, 5);
-    quizIdx = 0;
-    quizScore = 0;
-    quizWrong = [];
-    quizAnswered = false;
-    drawQuizQuestion();
-  }
-
-  function drawQuizQuestion() {
-    const stage = $('quizStage');
-    if (!quizQuestions.length) {
-      stage.innerHTML = '<p class="muted-note">لا توجد أسئلة متاحة لهذه المحاضرة بعد.</p>';
-      return;
-    }
-    if (quizIdx >= quizQuestions.length) {
-      const pct = Math.round((quizScore / quizQuestions.length) * 100);
-      stage.innerHTML = `
-        <div class="quiz-score-box">
-          <div class="quiz-score-num tabular">${quizScore} / ${quizQuestions.length}</div>
-          <h3>نتيجتك: ${pct}%</h3>
-          <p class="muted-note">${pct >= 80 ? 'ممتاز يا بطل! مستوى جاهز للامتحان.' : 'شغل حلو — راجع الأسئلة اللي غلطت فيها وجرب تاني!'}</p>
-          <div style="margin-top:18px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
-            ${quizWrong.length ? '<button type="button" class="btn btn-primary" id="retryWrongBtn">أعد الأسئلة الخاطئة فقط</button>' : ''}
-            <button type="button" class="btn btn-secondary" id="restartFullQuizBtn">إعادة الاختبار كامل</button>
-          </div>
-        </div>`;
-      if ($('retryWrongBtn')) {
-        $('retryWrongBtn').onclick = () => {
-          quizQuestions = [...quizWrong];
-          quizIdx = 0; quizScore = 0; quizWrong = []; quizAnswered = false;
-          drawQuizQuestion();
-        };
-      }
-      $('restartFullQuizBtn').onclick = renderQuizView;
-      return;
-    }
-    const q = quizQuestions[quizIdx];
-    stage.innerHTML = `
-      <div class="quiz-q-meta">
-        <span>سؤال ${quizIdx + 1} من ${quizQuestions.length}</span>
-        <span>المستوى: ${quizDiff === 'easy' ? 'أساسي' : quizDiff === 'medium' ? 'متوسط' : 'امتحان نهائي'}</span>
-      </div>
-      <h3 class="quiz-q-text">${esc(q.q)}</h3>
-      <div class="quiz-options">
-        ${q.options.map((opt, oi) => `<button type="button" class="quiz-opt" data-oi="${oi}">${esc(opt)}</button>`).join('')}
-      </div>
-      <div id="quizFeedbackSlot"></div>`;
-
-    stage.querySelectorAll('.quiz-opt').forEach((btn) => {
-      btn.onclick = () => {
-        if (quizAnswered) return;
-        quizAnswered = true;
-        const picked = Number(btn.dataset.oi);
-        stage.querySelectorAll('.quiz-opt').forEach((b, bi) => {
-          b.disabled = true;
-          if (bi === q.correctIndex) b.classList.add('is-correct');
-          else if (bi === picked) b.classList.add('is-wrong');
-        });
-        if (picked === q.correctIndex) quizScore++;
-        else quizWrong.push(q);
-
-        $('quizFeedbackSlot').innerHTML = `
-          <div class="quiz-explain"><strong>${picked === q.correctIndex ? 'إجابة صحيحة!' : 'راجع النقطة دي:'}</strong> ${esc(q.explanation || '')}</div>
-          <div style="margin-top:14px;display:flex;justify-content:flex-end">
-            <button type="button" class="btn btn-primary" id="nextQuizBtn">${quizIdx >= quizQuestions.length - 1 ? 'عرض النتيجة' : 'السؤال التالي ←'}</button>
-          </div>`;
-        $('nextQuizBtn').onclick = () => { quizIdx++; quizAnswered = false; drawQuizQuestion(); };
-      };
-    });
-  }
-
-  // ---------------- Focus Timer & Web Audio Ambient ----------------
-  function renderFocusStats() {
-    $('focusTotalMins').textContent = `${state.stats.focusMinutes || 0} دقيقة`;
-    $('focusSessionsCount').textContent = String(state.stats.focusSessions || 0);
-    $('focusStreakCount').textContent = `${state.stats.streakDays || 1} يوم`;
-    const m = Math.floor(focusRemainingSec / 60);
-    const s = focusRemainingSec % 60;
-    $('focusTimeDisplay').textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    const total = focusPresetMins * 60;
-    const circ = 603.18;
-    $('focusRingFg').style.strokeDashoffset = String(circ * (1 - focusRemainingSec / Math.max(1, total)));
-  }
-
-  function toggleAmbientNoise(enable) {
-    if (!enable) {
-      if (ambientCtx) { ambientCtx.close().catch(() => {}); ambientCtx = null; ambientNode = null; }
-      return;
-    }
-    try {
-      ambientCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const bufSize = ambientCtx.sampleRate * 2;
-      const buffer = ambientCtx.createBuffer(1, bufSize, ambientCtx.sampleRate);
-      const data = buffer.getChannelData(0);
-      let lastOut = 0;
-      for (let i = 0; i < bufSize; i++) {
-        const white = Math.random() * 2 - 1;
-        data[i] = (lastOut + 0.02 * white) / 1.02;
-        lastOut = data[i];
-        data[i] *= 0.14;
-      }
-      ambientNode = ambientCtx.createBufferSource();
-      ambientNode.buffer = buffer;
-      ambientNode.loop = true;
-      ambientNode.connect(ambientCtx.destination);
-      ambientNode.start();
-    } catch {}
-  }
-
-  function toggleFocusTimer() {
-    if (focusRunning) {
-      clearInterval(focusTimerInt);
-      focusRunning = false;
-      $('focusStartBtn').textContent = 'استكمال الجلسة';
-      return;
-    }
-    focusRunning = true;
-    $('focusStartBtn').textContent = 'إيقاف مؤقت';
-    focusTimerInt = setInterval(() => {
-      if (focusRemainingSec <= 0) {
-        clearInterval(focusTimerInt);
-        focusRunning = false;
-        state.stats.focusMinutes = (state.stats.focusMinutes || 0) + focusPresetMins;
-        state.stats.focusSessions = (state.stats.focusSessions || 0) + 1;
-        saveState();
-        focusRemainingSec = focusPresetMins * 60;
-        $('focusStartBtn').textContent = 'ابدأ الجلسة';
-        renderFocusStats();
-        toast(`عاش! خلصت ${focusPresetMins} دقيقة تركيز!`, 'ok');
-        return;
-      }
-      focusRemainingSec--;
-      renderFocusStats();
-    }, 1000);
-  }
-
-  // ---------------- AI Tutor Drawer ----------------
-  function renderChatMessages() {
-    const box = $('tutorMessages');
-    if (!state.chatHistory.length) {
-      const persona = state.voiceGender === 'female' ? 'دكتورة جيسي' : 'دكتور مودكس';
-      box.innerHTML = `<div class="msg-bubble assistant">أهلاً يا ${esc(state.profile.name || 'بطل')}! أنا ${persona} ومتوصل بمحاضرتك الحالية. اسألني أي حاجة في الصفحة أو دوس على أي زر سريع فوق.</div>`;
-      return;
-    }
-    box.innerHTML = state.chatHistory.map((m, i) => `
-      <div class="msg-bubble ${m.role}">${esc(m.content)}${m.role === 'assistant' ? `<div><button type="button" class="msg-speak-btn" data-speak-idx="${i}">اسمع الإجابة</button></div>` : ''}</div>`).join('');
-    box.scrollTop = box.scrollHeight;
-    box.querySelectorAll('[data-speak-idx]').forEach((b) => {
-      b.onclick = () => {
-        const msg = state.chatHistory[Number(b.dataset.speakIdx)];
-        if (msg) playMainTts(msg.content, `chat_${b.dataset.speakIdx}`);
-      };
-    });
-  }
-
-  async function sendTutorMessage(text) {
-    const msg = String(text || '').trim();
-    if (!msg) return;
-    const lec = getActiveLecture();
-    const pg = lec?.pages?.[currentPageIndex];
-    const context = lec
-      ? `المحاضرة: ${lec.title}\nالصفحة الحالية (${pg?.title || ''}):\n${(pg?.paragraphs || []).join('\n')}\n${(pg?.bullets || []).join('\n')}\n${pg?.examTrap || ''}`
-      : '';
-
-    state.chatHistory.push({ role: 'user', content: msg });
-    saveState();
-    renderChatMessages();
-    $('tutorInput').value = '';
-
-    const box = $('tutorMessages');
-    const pending = document.createElement('div');
-    pending.className = 'msg-bubble assistant';
-    pending.textContent = 'جارٍ التفكير...';
-    box.appendChild(pending);
-    box.scrollTop = box.scrollHeight;
-
-    try {
-      const r = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: msg,
-          context,
-          history: state.chatHistory.slice(-6),
-          gender: state.voiceGender,
-          studentName: state.profile.name,
-          lang: state.lang
-        })
-      });
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({}));
-        throw new Error(err?.error?.detail || `HTTP ${r.status}`);
-      }
-      const d = await r.json();
-      state.chatHistory.push({ role: 'assistant', content: d.reply });
-      saveState();
-      renderChatMessages();
-    } catch (e) {
-      pending.textContent = `مقدرش أرد دلوقتي (${e.message}). تأكد من إضافة GEMINI_API_KEY أو GROQ_API_KEY على Vercel.`;
-    }
-  }
-
-  // ---------------- Bind Events & Init ----------------
-  function bindEvents() {
-    // Sidebar navigation
-    document.querySelectorAll('.nav-item').forEach((b) => {
-      b.onclick = () => navigateTo(b.dataset.view);
-    });
-    document.querySelectorAll('[data-go]').forEach((b) => {
-      b.onclick = () => navigateTo(b.dataset.go);
-    });
-    $('mobileMenuBtn').onclick = openMobileSidebar;
-    $('sidebarBackdrop').onclick = closeMobileSidebar;
-
-    // Topbar actions
-    $('themeBtn').onclick = cycleTheme;
-    $('langToggleBtn').onclick = () => applyLang(state.lang === 'ar' ? 'en' : 'ar');
-    $('profileBtn').onclick = () => {
-      $('profNameInput').value = state.profile.name || '';
-      $('profAgeInput').value = state.profile.age || '';
-      $('profTrackInput').value = state.profile.track || '';
-      $('profileModal').hidden = false;
-    };
-    $('saveProfileBtn').onclick = () => {
-      state.profile.name = $('profNameInput').value.trim() || 'محمد';
-      state.profile.age = $('profAgeInput').value.trim();
-      state.profile.track = $('profTrackInput').value.trim() || 'نظم ومعلومات (MIS) • كلاس 12';
-      saveState();
-      $('profileModal').hidden = true;
-      renderDashboard();
-      toast('تم حفظ بياناتك.');
-    };
-    document.querySelectorAll('[data-set-theme]').forEach((b) => {
-      b.onclick = () => applyTheme(b.dataset.setTheme);
-    });
-
-    // Export / Import Backup
-    $('exportBackupBtn').onclick = () => {
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `modx-academy-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      toast('تم تحميل النسخة الاحتياطية.');
-    };
-    $('importBackupInput').onchange = async (e) => {
-      const f = e.target.files?.[0];
-      if (!f) return;
-      try {
-        const parsed = JSON.parse(await f.text());
-        if (!Array.isArray(parsed.lectures)) throw new Error('ملف غير صالح');
-        state = { ...structuredClone(DEFAULT_STATE), ...parsed };
-        saveState();
-        renderDashboard();
-        renderStudioLectures();
-        toast('تم استيراد محاضراتك بنجاح!');
-      } catch {
-        toast('ملف النسخة الاحتياطية غير صالح.', 'err');
-      }
-      e.target.value = '';
-    };
-
-    // Voice selector
-    $('voiceMaleBtn').onclick = () => { state.voiceGender = 'male'; saveState(); applyVoiceUI(); };
-    $('voiceFemaleBtn').onclick = () => { state.voiceGender = 'female'; saveState(); applyVoiceUI(); };
-
-    // Dashboard buttons
-    $('heroOpenBookBtn').onclick = () => { currentPageIndex = 0; navigateTo('book'); };
-    $('welcomeAudioBtn').onclick = () => {
-      const who = state.profile.name || 'محمد';
-      const msg = state.voiceGender === 'female'
-        ? `أهلاً يا ${who}، أنا دكتورة جيسي. جاهزة نذاكر محاضرتك خطوة بخطوة ونحل أسئلة الامتحان سوا!`
-        : `أهلاً يا ${who}، أنا دكتور مودكس. ارفع ملفاتك وأنا هقسمهالك صفحات منظمة وفيديو سينمائي وأسئلة ذكية.`;
-      playMainTts(msg, 'welcome');
-    };
-    $('dashRunHealthBtn').onclick = () => checkHealth(false);
-
-    // Diagnostics Modal
-    const openDiag = () => { $('diagModal').hidden = false; $('preferredProviderSelect').value = state.preferredProvider || 'auto'; updateCacheStats(); };
-    $('openDiagBtn').onclick = openDiag;
-    $('openDiagTopBtn').onclick = openDiag;
-    $('runFullHealthBtn').onclick = runFullHealthDiag;
-    $('runAudioTestBtn').onclick = runAudioLiveTest;
-    $('preferredProviderSelect').onchange = (e) => { state.preferredProvider = e.target.value; saveState(); };
-    $('clearAudioCacheBtn').onclick = clearAudioCache;
-    document.querySelectorAll('[data-copy]').forEach((b) => {
-      b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast(`تم نسخ ${b.dataset.copy}`));
-    });
-
-    // Close modals
-    document.querySelectorAll('[data-close]').forEach((b) => {
-      b.onclick = () => { $(b.dataset.close).hidden = true; };
-    });
-    document.querySelectorAll('.modal-overlay').forEach((ov) => {
-      ov.onclick = (e) => { if (e.target === ov) ov.hidden = true; };
-    });
-    $('confirmCancelBtn').onclick = () => { pendingDeleteId = null; $('confirmModal').hidden = true; };
-    $('confirmOkBtn').onclick = () => {
-      if (pendingDeleteId) {
-        state.lectures = state.lectures.filter((l) => l.id !== pendingDeleteId);
-        if (!state.lectures.length) state.lectures = [structuredClone(DEFAULT_LECTURE)];
-        if (state.activeLectureId === pendingDeleteId) state.activeLectureId = state.lectures[0].id;
-        pendingDeleteId = null;
-        saveState();
-        renderStudioLectures();
-        renderDashboard();
-        toast('تم حذف المحاضرة.');
-      }
-      $('confirmModal').hidden = true;
-    };
-
-    // Studio upload events
-    const dz = $('dropzone');
-    dz.onclick = () => $('fileInput').click();
-    dz.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('fileInput').click(); } };
-    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('is-dragover'); };
-    dz.ondragleave = () => dz.classList.remove('is-dragover');
-    dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove('is-dragover'); handleIncomingFiles(e.dataTransfer.files); };
-    $('fileInput').onchange = (e) => { handleIncomingFiles(e.target.files); e.target.value = ''; };
-    $('recordAudioBtn').onclick = toggleAudioRecording;
-    $('clearUploadsBtn').onclick = () => { uploadedItems = []; updateUploadCounters(); };
-    $('processLectureBtn').onclick = processNewLecture;
-    $('bannerOpenBookBtn').onclick = () => { currentPageIndex = 0; navigateTo('book'); };
-    $('bannerOpenVideoBtn').onclick = () => navigateTo('video');
-    $('bannerOpenQuizBtn').onclick = () => navigateTo('quiz');
-
-    // Book Reader events
-    $('toggleTocBtn').onclick = () => $('bookLayout').classList.toggle('toc-hidden');
-    $('bookLectureSelect').onchange = (e) => { state.activeLectureId = e.target.value; currentPageIndex = 0; saveState(); renderBook(); };
-    $('bookSearchInput').oninput = (e) => { bookSearchQuery = e.target.value; renderBook(); };
-    $('fontIncBtn').onclick = () => { state.readerFontScale = Math.min(1.4, +(state.readerFontScale + 0.08).toFixed(2)); saveState(); renderBook(); };
-    $('fontDecBtn').onclick = () => { state.readerFontScale = Math.max(0.86, +(state.readerFontScale - 0.08).toFixed(2)); saveState(); renderBook(); };
-    $('bookPlayPageBtn').onclick = () => {
-      const pg = getActiveLecture()?.pages?.[currentPageIndex];
-      if (!pg) return;
-      const script = pg.spokenScript || [...(pg.paragraphs || []), ...(pg.bullets || [])].join('. ');
-      playMainTts(script, 'book', 'bookSpeedSelect', 'bookAudioProviderNote');
-    };
-    $('bookSpeedSelect').onchange = () => {
-      const a = $('ttsAudio');
-      if (a) a.playbackRate = Number($('bookSpeedSelect').value || 1);
-    };
-    $('bookToVideoBtn').onclick = () => { videoSceneIdx = currentPageIndex; navigateTo('video'); };
-    $('bookAskTutorBtn').onclick = () => {
-      $('tutorDrawer').hidden = false;
-      $('tutorContextLabel').textContent = `صفحة: ${getActiveLecture()?.pages?.[currentPageIndex]?.title || ''}`;
-      renderChatMessages();
-    };
-
-    // Keyboard shortcuts (Escape & RTL arrows inside Book)
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        document.querySelectorAll('.modal-overlay').forEach((m) => m.hidden = true);
-        $('tutorDrawer').hidden = true;
-      }
-      if (currentView === 'book' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
-        const lec = getActiveLecture();
-        if (e.key === 'ArrowLeft' && currentPageIndex < lec.pages.length - 1) { currentPageIndex++; renderBook(); }
-        if (e.key === 'ArrowRight' && currentPageIndex > 0) { currentPageIndex--; renderBook(); }
-      }
-    });
-
-    // Video Studio events
-    $('videoLectureSelect').onchange = (e) => { pauseVideo(); state.activeLectureId = e.target.value; videoSceneIdx = 0; videoElapsed = 0; saveState(); initVideoView(); };
-    document.querySelectorAll('[data-style]').forEach((b) => {
-      b.onclick = () => {
-        state.videoStyle = b.dataset.style;
-        saveState();
-        document.querySelectorAll('[data-style]').forEach((x) => x.classList.toggle('is-active', x.dataset.style === state.videoStyle));
-        drawVideoFrame(videoElapsed);
-      };
-    });
-    $('videoPlayBtn').onclick = () => { if (videoPlaying) pauseVideo(); else playVideo(); };
-    $('videoPrevBtn').onclick = () => {
-      if (videoSceneIdx > 0) { pauseVideo(); videoSceneIdx--; videoElapsed = 0; renderSceneStrip(getActiveLecture()); drawVideoFrame(0); updateVideoMeta(getActiveLecture()); }
-    };
-    $('videoNextBtn').onclick = () => {
-      const lec = getActiveLecture();
-      if (videoSceneIdx < lec.pages.length - 1) { pauseVideo(); videoSceneIdx++; videoElapsed = 0; renderSceneStrip(lec); drawVideoFrame(0); updateVideoMeta(lec); }
-    };
-    $('videoRestartBtn').onclick = () => { pauseVideo(); videoSceneIdx = 0; videoElapsed = 0; renderSceneStrip(getActiveLecture()); drawVideoFrame(0); updateVideoMeta(getActiveLecture()); };
-    $('videoScrubber').oninput = (e) => {
-      videoElapsed = (Number(e.target.value) / 100) * videoDuration;
-      if (videoAudioReady && videoAudioEl) videoAudioEl.currentTime = videoElapsed;
-      drawVideoFrame(videoElapsed);
-      updateVideoMeta(getActiveLecture());
-    };
-    $('videoSpeedSelect').onchange = () => { if (videoAudioEl) videoAudioEl.playbackRate = Number($('videoSpeedSelect').value || 1); };
-    $('videoCaptionsToggle').onchange = () => drawVideoFrame(videoElapsed);
-    $('videoFullscreenBtn').onclick = () => {
-      const wrap = $('videoStageWrap');
-      if (document.fullscreenElement) document.exitFullscreen();
-      else wrap.requestFullscreen?.();
-    };
-    $('exportVideoBtn').onclick = toggleExportWebm;
-
-    // Quiz events
-    $('quizLectureSelect').onchange = (e) => { state.activeLectureId = e.target.value; saveState(); renderQuizView(); };
-    $('quizDiffSeg').querySelectorAll('[data-diff]').forEach((b) => {
-      b.onclick = () => {
-        quizDiff = b.dataset.diff;
-        $('quizDiffSeg').querySelectorAll('[data-diff]').forEach((x) => x.classList.toggle('is-active', x.dataset.diff === quizDiff));
-        renderQuizView();
-      };
-    });
-    $('quizRestartBtn').onclick = renderQuizView;
-
-    // Focus Timer events
-    $('focusPresetSeg').querySelectorAll('[data-mins]').forEach((b) => {
-      b.onclick = () => {
-        clearInterval(focusTimerInt);
-        focusRunning = false;
-        focusPresetMins = Number(b.dataset.mins);
-        focusRemainingSec = focusPresetMins * 60;
-        $('focusStartBtn').textContent = 'ابدأ الجلسة';
-        $('focusPresetSeg').querySelectorAll('[data-mins]').forEach((x) => x.classList.toggle('is-active', Number(x.dataset.mins) === focusPresetMins));
-        renderFocusStats();
-      };
-    });
-    $('focusStartBtn').onclick = toggleFocusTimer;
-    $('focusResetBtn').onclick = () => {
-      clearInterval(focusTimerInt); focusRunning = false; focusRemainingSec = focusPresetMins * 60;
-      $('focusStartBtn').textContent = 'ابدأ الجلسة'; renderFocusStats();
-    };
-    $('focusAmbientToggle').onchange = (e) => toggleAmbientNoise(e.target.checked);
-
-    // AI Tutor Drawer events
-    $('openTutorBtn').onclick = () => {
-      const d = $('tutorDrawer');
-      d.hidden = !d.hidden;
-      if (!d.hidden) {
-        $('tutorContextLabel').textContent = `متصل بـ: ${getActiveLecture()?.title || ''}`;
-        renderChatMessages();
-      }
-    };
-    $('closeTutorBtn').onclick = () => { $('tutorDrawer').hidden = true; };
-    $('tutorChips').querySelectorAll('[data-q]').forEach((b) => {
-      b.onclick = () => sendTutorMessage(b.dataset.q);
-    });
-    $('tutorForm').onsubmit = (e) => {
-      e.preventDefault();
-      sendTutorMessage($('tutorInput').value);
-    };
-  }
-
-  // ---------------- Boot ----------------
-  function init() {
-    applyTheme(state.theme);
-    applyLang(state.lang);
-    applyVoiceUI();
-    document.querySelectorAll('[data-style]').forEach((x) => x.classList.toggle('is-active', x.dataset.style === state.videoStyle));
-    bindEvents();
-    renderDashboard();
-    renderStudioLectures();
-    updateUploadCounters();
-    renderFocusStats();
-    // Safe lightweight health check ONLY (NEVER calls /api/tts on load!)
-    checkHealth(false);
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
-})();
+    ctx.fillStyle = 'rgba(255,25
