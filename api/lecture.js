@@ -1,6 +1,6 @@
 // Vercel Serverless Function: POST /api/lecture
 // Structures raw lecture text (and optional base64 images via Gemini Vision) into:
-// clean Book pages (with layouts: concept, code, table, diagram, trap) + smart Quiz questions.
+// clean Book pages + smart Quiz questions, with Gemini -> Groq -> OpenRouter -> OpenAI fallback.
 
 function cleanSecret(val) {
   return String(val || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
@@ -26,7 +26,7 @@ function getGeminiKeys() {
 
 function getTextModels() {
   const env = cleanSecret(process.env.GEMINI_MODELS || process.env.GEMINI_MODEL).split(',').map(m => m.trim()).filter(Boolean);
-  return env.length ? env : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+  return env.length ? env : ['gemini-helium', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 }
 
 function fetchWithTimeout(url, options, timeoutMs) {
@@ -94,6 +94,7 @@ module.exports = async function handler(req, res) {
   const deadline = Date.now() + 26000;
   const geminiKeys = getGeminiKeys();
   const groqKey = cleanSecret(process.env.GROQ_API_KEY);
+  const openrouterKey = cleanSecret(process.env.OPENROUTER_API_KEY);
   const openaiKey = cleanSecret(process.env.OPENAI_API_KEY);
 
   try {
@@ -140,11 +141,11 @@ module.exports = async function handler(req, res) {
     if (!rawText && !images.length) {
       return res.status(400).json({ error: { code: 'empty_input', detail: 'لا يوجد نص أو صور لتحليلها.' } });
     }
-    if (!geminiKeys.length && !groqKey && !openaiKey) {
+    if (!geminiKeys.length && !groqKey && !openrouterKey && !openaiKey) {
       return res.status(503).json({
         error: {
           code: 'no_key',
-          detail: 'لا يوجد مفتاح AI (Gemini / Groq / OpenAI) مفعّل في هذه البيئة.'
+          detail: 'لا يوجد مفتاح AI (Gemini / Groq / OpenRouter / OpenAI) مفعّل في هذه البيئة.'
         }
       });
     }
@@ -192,7 +193,7 @@ ${rawText}`;
 
     const errors = [];
 
-    // 1. Gemini (also handles optional images in the same call)
+    // 1. Gemini
     if (geminiKeys.length) {
       const parts = [{ text: schemaPrompt }];
       for (const img of images) {
@@ -218,7 +219,7 @@ ${rawText}`;
                   }
                 })
               },
-              Math.min(20000, rem - 1000)
+              Math.min(18000, rem - 1000)
             );
             if (!r.ok) {
               errors.push(`gemini:${model}:${r.status}`);
@@ -239,14 +240,14 @@ ${rawText}`;
       }
     }
 
-    // 2. Groq fallback (ultra-fast JSON)
+    // 2. Groq fallback
     if (groqKey && deadline - Date.now() > 4500) {
       try {
         const r = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqKey}` },
           body: JSON.stringify({
-            model: cleanSecret(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile',
+            model: cleanSecret(process.env.GROQ_MODEL) || 'openai/gpt-oss-120b',
             temperature: 0.3,
             response_format: { type: 'json_object' },
             messages: [{ role: 'user', content: schemaPrompt.slice(0, 14000) }]
@@ -267,7 +268,39 @@ ${rawText}`;
       }
     }
 
-    // 3. OpenAI fallback
+    // 3. OpenRouter fallback (Nemotron 3.5 Super VL)
+    if (openrouterKey && deadline - Date.now() > 4500) {
+      try {
+        const r = await fetchWithTimeout('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openrouterKey}`,
+            'X-Title': 'Modx Academy'
+          },
+          body: JSON.stringify({
+            model: cleanSecret(process.env.OPENROUTER_MODEL) || 'nvidia/nemotron-3.5-super-vl:free',
+            temperature: 0.3,
+            response_format: { type: 'json_object' },
+            messages: [{ role: 'user', content: schemaPrompt.slice(0, 14000) }]
+          })
+        }, Math.min(15000, deadline - Date.now() - 1000));
+        if (r.ok) {
+          const d = await r.json();
+          const txt = d?.choices?.[0]?.message?.content;
+          const parsed = normalizeLecture(extractJson(txt), titleHint);
+          if (parsed.pages.length >= 1) {
+            return res.status(200).json({ ...parsed, sourceType: 'ai', provider: 'openrouter' });
+          }
+        } else {
+          errors.push(`openrouter:${r.status}`);
+        }
+      } catch (e) {
+        errors.push(`openrouter:err:${sanitizeErr(e?.message || e)}`);
+      }
+    }
+
+    // 4. OpenAI fallback
     if (openaiKey && deadline - Date.now() > 4500) {
       try {
         const r = await fetchWithTimeout('https://api.openai.com/v1/chat/completions', {
