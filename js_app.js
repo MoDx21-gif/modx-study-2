@@ -2082,4 +2082,113 @@
       const a = $('ttsAudio');
       if (a) a.playbackRate = Number($('bookSpeedSelect').value || 1);
     };
-    $('
+    $('bookToVideoBtn').onclick = () => { stopMainAudio(); videoSceneIdx = currentPageIndex; navigateTo('video'); };
+    $('bookAskTutorBtn').onclick = () => {
+      $('tutorDrawer').hidden = false;
+      $('tutorContextLabel').textContent = `صفحة: ${getActiveLecture()?.pages?.[currentPageIndex]?.title || ''}`;
+      renderChatMessages();
+    };
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        document.querySelectorAll('.modal-overlay').forEach((m) => m.hidden = true);
+        $('tutorDrawer').hidden = true;
+      }
+      if (currentView === 'book' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+        const lec = getActiveLecture();
+        if (e.key === 'ArrowLeft' && currentPageIndex < lec.pages.length - 1) { stopMainAudio(); currentPageIndex++; renderBook(); }
+        if (e.key === 'ArrowRight' && currentPageIndex > 0) { stopMainAudio(); currentPageIndex--; renderBook(); }
+      }
+    });
+
+    $('videoLectureSelect').onchange = (e) => { pauseVideo(); state.activeLectureId = e.target.value; videoSceneIdx = 0; videoElapsed = 0; saveState(); initVideoView(); };
+    document.querySelectorAll('[data-style]').forEach((b) => {
+      b.onclick = () => {
+        state.videoStyle = b.dataset.style;
+        saveState();
+        document.querySelectorAll('[data-style]').forEach((x) => x.classList.toggle('is-active', x.dataset.style === state.videoStyle));
+        drawVideoFrame(videoElapsed);
+      };
+    });
+    $('videoPlayBtn').onclick = () => { if (videoPlaying) pauseVideo(); else playVideo(); };
+    $('videoPrevBtn').onclick = () => {
+      if (videoSceneIdx > 0) { pauseVideo(); videoSceneIdx--; videoElapsed = 0; renderSceneStrip(getActiveLecture()); drawVideoFrame(0); updateVideoMeta(getActiveLecture()); }
+    };
+    $('videoNextBtn').onclick = () => {
+      const lec = getActiveLecture();
+      if (videoSceneIdx < lec.pages.length - 1) { pauseVideo(); videoSceneIdx++; videoElapsed = 0; renderSceneStrip(lec); drawVideoFrame(0); updateVideoMeta(lec); }
+    };
+    $('videoRestartBtn').onclick = () => { pauseVideo(); videoSceneIdx = 0; videoElapsed = 0; renderSceneStrip(getActiveLecture()); drawVideoFrame(0); updateVideoMeta(getActiveLecture()); };
+    $('videoScrubber').oninput = (e) => {
+      videoElapsed = (Number(e.target.value) / 100) * videoDuration;
+      if (videoAudioReady && videoAudioEl) videoAudioEl.currentTime = videoElapsed;
+      drawVideoFrame(videoElapsed);
+      updateVideoMeta(getActiveLecture());
+    };
+    $('videoSpeedSelect').onchange = () => { if (videoAudioEl) videoAudioEl.playbackRate = Number($('videoSpeedSelect').value || 1); };
+    $('videoCaptionsToggle').onchange = () => drawVideoFrame(videoElapsed);
+    $('videoFullscreenBtn').onclick = () => {
+      const wrap = $('videoStageWrap');
+      if (document.fullscreenElement) document.exitFullscreen();
+      else wrap.requestFullscreen?.();
+    };
+    $('exportVideoBtn').onclick = toggleExportWebm;
+
+    $('quizLectureSelect').onchange = (e) => { state.activeLectureId = e.target.value; saveState(); renderQuizView(); };
+    $('quizDiffSeg').querySelectorAll('[data-diff]').forEach((b) => {
+      b.onclick = () => {
+        quizDiff = b.dataset.diff;
+        $('quizDiffSeg').querySelectorAll('[data-diff]').forEach((x) => x.classList.toggle('is-active', x.dataset.diff === quizDiff));
+        renderQuizView();
+      };
+    });
+    $('quizRestartBtn').onclick = renderQuizView;
+
+    $('focusPresetSeg').querySelectorAll('[data-mins]').forEach((b) => {
+      b.onclick = () => {
+        clearInterval(focusTimerInt);
+        focusRunning = false;
+        focusPresetMins = Number(b.dataset.mins);
+        focusRemainingSec = focusPresetMins * 60;
+        $('focusStartBtn').textContent = 'ابدأ الجلسة';
+        $('focusPresetSeg').querySelectorAll('[data-mins]').forEach((x) => x.classList.toggle('is-active', Number(x.dataset.mins) === focusPresetMins));
+        renderFocusStats();
+      };
+    });
+    $('focusStartBtn').onclick = toggleFocusTimer;
+    $('focusResetBtn').onclick = () => {
+      clearInterval(focusTimerInt); focusRunning = false; focusRemainingSec = focusPresetMins * 60;
+      $('focusStartBtn').textContent = 'ابدأ الجلسة'; renderFocusStats();
+    };
+    $('focusAmbientToggle').onchange = (e) => toggleAmbientNoise(e.target.checked);
+
+    $('openTutorBtn').onclick = () => {
+      const d = $('tutorDrawer');
+      d.hidden = !d.hidden;
+      if (!d.hidden) {
+        $('tutorContextLabel').textContent = `متصل بـ: ${getActiveLecture()?.title || ''}`;
+        renderChatMessages();
+      }
+    };
+    $('closeTutorBtn').onclick = () => { $('tutorDrawer').hidden = true; };
+    $('tutorChips').querySelectorAll('[data-q]').forEach((b) => { b.onclick = () => sendTutorMessage(b.dataset.q); });
+    $('tutorForm').onsubmit = (e) => { e.preventDefault(); sendTutorMessage($('tutorInput').value); };
+  }
+
+  function init() {
+    applyTheme(state.theme);
+    applyLang(state.lang);
+    applyVoiceUI();
+    document.querySelectorAll('[data-style]').forEach((x) => x.classList.toggle('is-active', x.dataset.style === state.videoStyle));
+    bindEvents();
+    renderDashboard();
+    renderStudioLectures();
+    updateUploadCounters();
+    renderFocusStats();
+    checkHealth(false);
+    initSupabase();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
