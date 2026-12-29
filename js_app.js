@@ -2082,4 +2082,4 @@
       const a = $('ttsAudio');
       if (a) a.playbackRate = Number($('bookSpeedSelect').value || 1);
     };
-    (
+    $('
