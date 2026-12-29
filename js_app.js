@@ -81,7 +81,7 @@ bullets: [
 'VARCHAR(n) مناسب للنصوص متغيرة الطول زي الاسم والإيميل.',
 'DATE لتخزين التاريخ بصيغة قياسية YYYY-MM-DD.'
 ],
-codeBlock: CREATE TABLE Students (\n  StudentID   INT PRIMARY KEY,\n  FullName    VARCHAR(100) NOT NULL,\n  Email       VARCHAR(120) UNIQUE,\n  BirthDate   DATE,\n  Phone       VARCHAR(20)\n);\n\nCREATE TABLE Enrollments (\n  EnrollID    INT PRIMARY KEY,\n  StudentID   INT NOT NULL,\n  CourseCode  VARCHAR(15) NOT NULL,\n  FOREIGN KEY (StudentID) REFERENCES Students(StudentID)\n);,
+codeBlock: 'CREATE TABLE Students (\n  StudentID   INT PRIMARY KEY,\n  FullName    VARCHAR(100) NOT NULL,\n  Email       VARCHAR(120) UNIQUE,\n  BirthDate   DATE,\n  Phone       VARCHAR(20)\n);\n\nCREATE TABLE Enrollments (\n  EnrollID    INT PRIMARY KEY,\n  StudentID   INT NOT NULL,\n  CourseCode  VARCHAR(15) NOT NULL,\n  FOREIGN KEY (StudentID) REFERENCES Students(StudentID)\n);',
 table: null,
 diagramNodes: [],
 analogy: 'اختيار نوع البيانات زي اختيار علب التخزين: مش معقول تحط مية في مصفاة أو كتاب واحد في أوضة كاملة.',
